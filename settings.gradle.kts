@@ -82,7 +82,6 @@ dependencyResolutionManagement {
 rootProject.name = "MariaDB4j"
 
 include(":mariadb4j-intellij-plugin")
-include(":mariaDB4j-core")
-project(":mariaDB4j-core").projectDir = file("MariaDB4j/mariaDB4j-core")
+
 
  

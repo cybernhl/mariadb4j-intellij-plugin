@@ -16,14 +16,12 @@ repositories {
 
 dependencies {
 //    implementation(project(":mariaDB4j-core"))
-    implementation("ch.vorburger.mariaDB4j:mariaDB4j-core:3.3.1")
-    // MariaDB4j-core dependencies that are marked as compileOnly there
+//    implementation("ch.vorburger.mariaDB4j:mariaDB4j-core:3.3.1")
+    // MariaDB4j-core dependencies
     implementation("org.springframework:spring-core:6.2.3")
     
     // External dependencies required by core
     implementation("ch.vorburger.exec:exec:3.3.2")
-    implementation("org.apache.commons:commons-lang3:3.20.0")
-    implementation("commons-io:commons-io:2.22.0")
 
     intellijPlatform {
         intellijIdeaCommunity("2024.1")
