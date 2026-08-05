@@ -1,0 +1,47 @@
+# Gradle and Build
+.gradle/
+**/build/
+build/
+bin/
+out/
+
+# IntelliJ IDEA
+.idea/
+*.iml
+*.iws
+*.ipr
+.intellijPlatform/
+atlassian-ide-plugin.xml
+
+# macOS
+.DS_Store
+
+# Windows
+Thumbs.db
+desktop.ini
+
+# Local configuration
+local.properties
+.lock
+
+# Logs
+*.log
+logs/
+
+# Java/Kotlin
+*.class
+*.jar
+*.war
+*.ear
+
+# Project specific
+# Ignore the nested original MariaDB4j repo if it exists
+/MariaDB4j/
+!/mariadb4j-intellij-plugin/
+!/mariaDB4j-core/
+!/docs/
+!/README.md
+!/build.gradle
+!/settings.gradle.kts
+!/gradlew*
+!/gradle/

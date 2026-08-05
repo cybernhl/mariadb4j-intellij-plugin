@@ -1,0 +1,31 @@
+<idea-plugin>
+    <id>ch.vorburger.mariadb4j.intellij</id>
+    <name>MariaDB4j Manager</name>
+    <vendor email="mike@vorburger.ch" url="https://github.com/vorburger/MariaDB4j">Vorburger</vendor>
+
+    <description><![CDATA[
+    Embedded MariaDB for IntelliJ. No more MySQL installation needed for development.
+    ]]></description>
+
+<!--    <idea-version since-build="222" until-build="263.*"/>-->
+    <idea-version since-build="222"  />
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.java</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <projectConfigurable instance="ch.vorburger.mariadb4j.intellij.MariaDB4jConfigurable"
+                             id="ch.vorburger.mariadb4j.intellij.MariaDB4jConfigurable"
+                             displayName="MariaDB4j"
+                             nonDefaultProject="true"/>
+        <notificationGroup id="MariaDB4j Notifications" displayType="BALLOON"/>
+        <postStartupActivity implementation="ch.vorburger.mariadb4j.intellij.MariaDB4jStartupActivity"/>
+        <toolWindow id="MariaDB4j" secondary="true" icon="AllIcons.Nodes.DataTables" anchor="right"
+                    factoryClass="ch.vorburger.mariadb4j.intellij.MariaDB4jToolWindowFactory"/>
+        <projectService serviceImplementation="ch.vorburger.mariadb4j.intellij.MariaDB4jProjectService"/>
+    </extensions>
+
+    <actions>
+        <!-- Add actions here -->
+    </actions>
+</idea-plugin>
