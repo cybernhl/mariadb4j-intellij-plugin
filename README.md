@@ -82,6 +82,14 @@
 ./gradlew :mariadb4j-intellij-plugin:runIde
 ```
 
+### 從 GitHub Actions 下載插件 zip
+每次 push 到 `master`（或在 Actions 頁面手動觸發 **Build Plugin** workflow），GitHub Actions 會自動建置插件：
+
+1. 到 repo 的 **Actions** 頁面，點進最新一次 **Build Plugin** run。
+2. 在 run 頁面下方 **Artifacts** 區下載 `mariadb4j-intellij-plugin-<commit sha>`（保留 30 天）。
+3. 下載下來的是 artifact 壓縮包，**先解開一層**，裡面才是插件本體的 zip（例如 `mariadb4j-intellij-plugin-1.0-SNAPSHOT.zip`）。
+4. 在 IntelliJ IDEA 開 **Settings → Plugins → 齒輪圖示 → Install Plugin from Disk...**，選解開後的插件 zip，安裝後重啟 IDE。
+
 ---
 
 ## 📜 鳴謝
