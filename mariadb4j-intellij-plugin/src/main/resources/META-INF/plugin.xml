@@ -26,6 +26,25 @@
     </extensions>
 
     <actions>
-        <!-- Add actions here -->
+        <group id="MariaDB4j.ToolsGroup" text="MariaDB4j" popup="true">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <action id="MariaDB4j.Start"
+                    class="ch.vorburger.mariadb4j.intellij.MariaDB4jStartAction"
+                    text="Start MariaDB"
+                    description="Start the embedded MariaDB instance"/>
+            <action id="MariaDB4j.Stop"
+                    class="ch.vorburger.mariadb4j.intellij.MariaDB4jStopAction"
+                    text="Stop MariaDB"
+                    description="Stop the embedded MariaDB instance"/>
+            <action id="MariaDB4j.Restart"
+                    class="ch.vorburger.mariadb4j.intellij.MariaDB4jRestartAction"
+                    text="Restart MariaDB"
+                    description="Restart the embedded MariaDB instance"/>
+            <separator/>
+            <action id="MariaDB4j.OpenToolWindow"
+                    class="ch.vorburger.mariadb4j.intellij.MariaDB4jOpenToolWindowAction"
+                    text="Open MariaDB4j Tool Window"
+                    description="Open the MariaDB4j tool window"/>
+        </group>
     </actions>
 </idea-plugin>

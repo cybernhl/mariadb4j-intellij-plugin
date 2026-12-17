@@ -2,36 +2,52 @@ package ch.vorburger.mariadb4j.intellij
 
 import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.project.Project
+import com.intellij.ui.components.JBCheckBox
+import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBTextField
+import com.intellij.util.ui.FormBuilder
 import org.jetbrains.annotations.Nls
-import java.awt.GridLayout
-import javax.swing.*
+import javax.swing.JComboBox
+import javax.swing.JComponent
+import javax.swing.JPanel
 
 class MariaDB4jConfigurable(private val project: Project) : Configurable {
     private var mainPanel: JPanel? = null
-    private var portField: JTextField? = null
-    private var autoStartCheckBox: JCheckBox? = null
-    private var autoStopCheckBox: JCheckBox? = null
-    private var dbNameField: JTextField? = null
+    private var portField: JBTextField? = null
+    private var autoStartCheckBox: JBCheckBox? = null
+    private var autoStopCheckBox: JBCheckBox? = null
+    private var dbNameField: JBTextField? = null
+    private var characterSetCombo: JComboBox<String>? = null
+    private var customDataDirField: JBTextField? = null
+    private var keyTablesField: JBTextField? = null
 
     @Nls(capitalization = Nls.Capitalization.Title)
     override fun getDisplayName(): String = "MariaDB4j"
 
     override fun createComponent(): JComponent {
-        val panel = JPanel(GridLayout(4, 2))
+        portField = JBTextField()
+        autoStartCheckBox = JBCheckBox("Auto Start with Project")
+        autoStopCheckBox = JBCheckBox("Auto Stop on Project Close")
+        dbNameField = JBTextField()
+        characterSetCombo = JComboBox(MariaDB4jSettings.CHARACTER_SETS.toTypedArray())
+        customDataDirField = JBTextField().apply {
+            emptyText.text = "Empty = <project>/.idea/mariadb4j/data"
+        }
+        keyTablesField = JBTextField().apply {
+            emptyText.text = "accounts,characters,etcitem,droplist"
+        }
+
+        val panel = FormBuilder.createFormBuilder()
+            .addLabeledComponent(JBLabel("Database Port:"), portField!!)
+            .addLabeledComponent(JBLabel("Default Database Name:"), dbNameField!!)
+            .addLabeledComponent(JBLabel("Character Set (next start):"), characterSetCombo!!)
+            .addLabeledComponent(JBLabel("Custom Data Dir:"), customDataDirField!!)
+            .addLabeledComponent(JBLabel("Key Tables (comma-separated):"), keyTablesField!!)
+            .addComponent(autoStartCheckBox!!)
+            .addComponent(autoStopCheckBox!!)
+            .addComponentFillVertically(JPanel(), 0)
+            .panel
         mainPanel = panel
-
-        panel.add(JLabel("Database Port:"))
-        portField = JTextField().also { panel.add(it) }
-
-        panel.add(JLabel("Auto Start with Project:"))
-        autoStartCheckBox = JCheckBox().also { panel.add(it) }
-
-        panel.add(JLabel("Auto Stop on Project Close:"))
-        autoStopCheckBox = JCheckBox().also { panel.add(it) }
-
-        panel.add(JLabel("Default Database Name:"))
-        dbNameField = JTextField().also { panel.add(it) }
-
         return panel
     }
 
@@ -40,15 +56,21 @@ class MariaDB4jConfigurable(private val project: Project) : Configurable {
         return portField?.text != state.port.toString() ||
                 autoStartCheckBox?.isSelected != state.autoStart ||
                 autoStopCheckBox?.isSelected != state.autoStop ||
-                dbNameField?.text != state.databaseName
+                dbNameField?.text != state.databaseName ||
+                (characterSetCombo?.selectedItem as? String) != state.characterSet ||
+                customDataDirField?.text != state.customDataDir ||
+                keyTablesField?.text != state.keyTables
     }
 
     override fun apply() {
         val state = MariaDB4jSettings.getInstance(project).state
-        portField?.text?.toIntOrNull()?.let { state.port = it }
+        portField?.text?.toIntOrNull()?.takeIf { it in 1..65535 }?.let { state.port = it }
         autoStartCheckBox?.isSelected?.let { state.autoStart = it }
         autoStopCheckBox?.isSelected?.let { state.autoStop = it }
-        dbNameField?.text?.let { state.databaseName = it }
+        dbNameField?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { state.databaseName = it }
+        (characterSetCombo?.selectedItem as? String)?.let { state.characterSet = it }
+        customDataDirField?.text?.let { state.customDataDir = it.trim() }
+        keyTablesField?.text?.let { state.keyTables = it.trim() }
     }
 
     override fun reset() {
@@ -57,5 +79,8 @@ class MariaDB4jConfigurable(private val project: Project) : Configurable {
         autoStartCheckBox?.isSelected = state.autoStart
         autoStopCheckBox?.isSelected = state.autoStop
         dbNameField?.text = state.databaseName
+        characterSetCombo?.selectedItem = state.characterSet
+        customDataDirField?.text = state.customDataDir
+        keyTablesField?.text = state.keyTables
     }
 }

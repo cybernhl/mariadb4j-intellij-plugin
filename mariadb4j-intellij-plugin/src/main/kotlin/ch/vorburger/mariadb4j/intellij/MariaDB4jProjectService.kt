@@ -14,10 +14,14 @@ import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.LocalFileSystem
 import java.io.BufferedReader
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.CopyOnWriteArrayList
@@ -38,6 +42,13 @@ data class ConnectionInfo(
     val version: String
 )
 
+/** One row of the Tables tab. Row count/size are information_schema estimates. */
+data class TableInfo(
+    val name: String,
+    val rowsApprox: Long?,
+    val sizeBytes: Long?
+)
+
 @Service(Service.Level.PROJECT)
 class MariaDB4jProjectService(private val project: Project) : Disposable {
     private val LOG = Logger.getInstance(MariaDB4jProjectService::class.java)
@@ -51,10 +62,27 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
     var lastError: String? = null
         private set
 
+    // Health info, refreshed after start and after Verify/Tables refresh.
+    @Volatile
+    var startedAtMillis: Long = 0L
+        private set
+
+    @Volatile
+    var serverVersion: String? = null
+        private set
+
+    @Volatile
+    var tableCount: Int? = null
+        private set
+
+    fun uptimeMillis(): Long =
+        if (state == DbState.RUNNING && startedAtMillis > 0) System.currentTimeMillis() - startedAtMillis else 0L
+
     private val stateListeners = CopyOnWriteArrayList<(DbState) -> Unit>()
     private val logListeners = CopyOnWriteArrayList<(String) -> Unit>()
 
     private val logBuffer = ArrayDeque<String>()
+    private val queryHistory = ArrayDeque<String>()
 
     fun addStateListener(listener: (DbState) -> Unit) = stateListeners.add(listener)
     fun removeStateListener(listener: (DbState) -> Unit) = stateListeners.remove(listener)
@@ -62,6 +90,16 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
     fun removeLogListener(listener: (String) -> Unit) = logListeners.remove(listener)
 
     fun getLogSnapshot(): List<String> = synchronized(logBuffer) { logBuffer.toList() }
+
+    fun getQueryHistory(): List<String> = synchronized(queryHistory) { queryHistory.toList() }
+
+    private fun addQueryHistory(sql: String) {
+        synchronized(queryHistory) {
+            queryHistory.remove(sql)
+            queryHistory.addFirst(sql)
+            while (queryHistory.size > MAX_QUERY_HISTORY) queryHistory.removeLast()
+        }
+    }
 
     fun appendLog(message: String) {
         val line = "[${LocalDateTime.now().format(TIME_FORMAT)}] $message"
@@ -81,6 +119,15 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
     private fun setState(newState: DbState, error: String? = null) {
         state = newState
         lastError = if (newState == DbState.ERROR) error else null
+        if (newState == DbState.RUNNING) {
+            startedAtMillis = System.currentTimeMillis()
+        } else if (newState == DbState.STOPPED || newState == DbState.ERROR) {
+            startedAtMillis = 0L
+            if (newState == DbState.STOPPED) {
+                serverVersion = null
+                tableCount = null
+            }
+        }
         appendLog("State: $newState" + if (error != null) " ($error)" else "")
         for (listener in stateListeners) {
             try {
@@ -124,6 +171,82 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
         }
     }
 
+    fun restartDB() {
+        when (state) {
+            DbState.DOWNLOADING, DbState.STARTING, DbState.STOPPING -> {
+                appendLog("Restart ignored: database is $state.")
+                return
+            }
+            DbState.STOPPED, DbState.ERROR -> {
+                appendLog("Restart requested while $state; starting.")
+                startDB()
+            }
+            DbState.RUNNING -> {
+                val currentDb = db
+                if (currentDb == null) {
+                    startDB()
+                    return
+                }
+                appendLog("Restarting MariaDB4j...")
+                setState(DbState.STOPPING)
+                ApplicationManager.getApplication().executeOnPooledThread {
+                    try {
+                        currentDb.stop()
+                        db = null
+                        MariaDBOutputStreamLogDispatcher.lineListener = null
+                        appendLog("Stopped for restart.")
+                        setState(DbState.STOPPED)
+                        startDB()
+                    } catch (e: Exception) {
+                        appendLog("Restart failed while stopping: ${e.message}")
+                        LOG.error("Restart failed", e)
+                        setState(DbState.ERROR, e.message ?: e.javaClass.simpleName)
+                        showNotification("Restart failed: ${e.message}", NotificationType.ERROR)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Probes the configured port. If it is taken, picks the next free port,
+     * updates settings, and says so in log + notification (never silent).
+     * There is an inherent race between probing and mariadbd binding.
+     */
+    private fun resolvePort(settings: MariaDB4jSettings.State): Int {
+        val wanted = settings.port
+        if (isPortFree(wanted)) return wanted
+
+        var candidate = -1
+        for (p in (wanted + 1)..(wanted + 100)) {
+            if (p > 65535) break
+            if (isPortFree(p)) {
+                candidate = p
+                break
+            }
+        }
+        if (candidate < 0) {
+            ServerSocket(0).use { candidate = it.localPort }
+        }
+        settings.port = candidate
+        appendLog("Port $wanted is already in use; switched to free port $candidate (settings updated).")
+        showNotification(
+            "Port $wanted was already in use; MariaDB4j switched to port $candidate. Update your app config / JDBC URL.",
+            NotificationType.WARNING
+        )
+        return candidate
+    }
+
+    private fun isPortFree(port: Int): Boolean = try {
+        ServerSocket().use { socket ->
+            socket.reuseAddress = false
+            socket.bind(InetSocketAddress(port))
+            true
+        }
+    } catch (e: Exception) {
+        false
+    }
+
     private fun doStart() {
         setState(DbState.STARTING)
         try {
@@ -151,11 +274,14 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
             }
 
             val settings = MariaDB4jSettings.getInstance(project).state
-            val port = settings.port
+            val port = resolvePort(settings)
 
             val config = DBConfigurationBuilder.newBuilder()
             config.setPort(port)
             config.setUnpackingFromClasspath(false)
+            if (settings.characterSet.isNotBlank()) {
+                config.setDefaultCharacterSet(settings.characterSet)
+            }
 
             if (actualBaseDir.exists()) {
                 config.setBaseDir(actualBaseDir)
@@ -172,12 +298,13 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
             // with several projects running, the last started one wins.
             MariaDBOutputStreamLogDispatcher.lineListener = { line -> appendLog("[mariadbd] $line") }
 
-            appendLog("Starting MariaDB $VERSION on port $port, data dir ${dataDir.absolutePath}")
+            appendLog("Starting MariaDB $VERSION on port $port (charset ${settings.characterSet}), data dir ${dataDir.absolutePath}")
             db = DB.newEmbeddedDB(config.build())
             db?.start()
 
             setState(DbState.RUNNING)
             showNotification("MariaDB4j started at port $port", NotificationType.INFORMATION)
+            refreshHealthInfo()
         } catch (e: Exception) {
             db = null
             MariaDBOutputStreamLogDispatcher.lineListener = null
@@ -185,6 +312,31 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
             LOG.error("Failed to start MariaDB4j", e)
             setState(DbState.ERROR, e.message ?: e.javaClass.simpleName)
             showNotification("Failed to start MariaDB4j: ${e.message}", NotificationType.ERROR)
+        }
+    }
+
+    /** Caches SELECT VERSION() and table count; runs off the EDT. */
+    private fun refreshHealthInfo() {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                val settings = MariaDB4jSettings.getInstance(project).state
+                val mariadbBin = findMariadbBinary() ?: return@executeOnPooledThread
+                serverVersion = queryColumn(mariadbBin, settings.port, "SELECT VERSION();").firstOrNull()
+                tableCount = queryColumn(
+                    mariadbBin, settings.port,
+                    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '${settings.databaseName}';"
+                ).firstOrNull()?.toIntOrNull()
+                appendLog("Server version: ${serverVersion ?: "?"}, tables in '${settings.databaseName}': ${tableCount ?: "?"}")
+                // Nudge the UI to repaint health info without a state change.
+                for (listener in stateListeners) {
+                    try {
+                        listener(state)
+                    } catch (ignored: Exception) {
+                    }
+                }
+            } catch (e: Exception) {
+                appendLog("Warning: could not query server version/table count: ${e.message}")
+            }
         }
     }
 
@@ -260,55 +412,92 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
         }
     }
 
+    /**
+     * Load SQL: multi-select files and/or folders. A folder contributes its
+     * top-level *.sql files in name order. Files run sequentially; the first
+     * failure stops the batch and reports which file failed.
+     */
     fun loadSql() {
         val currentDb = db ?: run {
             showNotification("Database is not running.", NotificationType.WARNING)
             return
         }
+        val settings = MariaDB4jSettings.getInstance(project).state
 
-        val descriptor = FileChooserDescriptor(true, false, false, false, false, false)
-            .withFileFilter { vf -> "sql".equals(vf.extension, ignoreCase = true) }
-        descriptor.title = "Select SQL Script"
+        val descriptor = FileChooserDescriptor(true, true, false, false, false, true)
+            .withFileFilter { vf -> vf.isDirectory || "sql".equals(vf.extension, ignoreCase = true) }
+        descriptor.title = "Select SQL Files or Folder"
 
-        val virtualFile = FileChooser.chooseFile(descriptor, project, null)
-        if (virtualFile != null) {
-            val settings = MariaDB4jSettings.getInstance(project).state
-            val dbName = settings.databaseName
+        val toSelect = settings.lastSqlPath.takeIf { it.isNotBlank() }
+            ?.let { LocalFileSystem.getInstance().findFileByPath(it) }
+        val chosen = FileChooser.chooseFiles(descriptor, project, toSelect)
+        if (chosen.isEmpty()) return
 
-            object : Task.Backgroundable(project, "Executing SQL Script: ${virtualFile.name}") {
-                override fun run(indicator: ProgressIndicator) {
+        settings.lastSqlPath = chosen.first().path
+
+        val sqlFiles = mutableListOf<File>()
+        for (vf in chosen) {
+            val file = File(vf.path)
+            if (file.isDirectory) {
+                val inFolder = file.listFiles { f -> f.isFile && f.extension.equals("sql", ignoreCase = true) }
+                    ?.sortedBy { it.name.lowercase() } ?: emptyList()
+                if (inFolder.isEmpty()) appendLog("Load SQL: no .sql files in folder ${file.absolutePath}")
+                sqlFiles.addAll(inFolder)
+            } else {
+                sqlFiles.add(file)
+            }
+        }
+        if (sqlFiles.isEmpty()) {
+            showNotification("No .sql files selected.", NotificationType.WARNING)
+            return
+        }
+
+        val dbName = settings.databaseName
+        object : Task.Backgroundable(project, "Loading ${sqlFiles.size} SQL file(s) into '$dbName'") {
+            override fun run(indicator: ProgressIndicator) {
+                indicator.isIndeterminate = false
+                // Fix for Windows: ensure the database exists before sourcing,
+                // as the mysql client fails if the DB passed via -D is unknown.
+                indicator.text = "Ensuring database '$dbName' exists..."
+                ensureDatabaseExists(dbName)
+
+                for ((index, file) in sqlFiles.withIndex()) {
+                    indicator.fraction = index.toDouble() / sqlFiles.size
+                    indicator.text = "(${index + 1}/${sqlFiles.size}) ${file.name}"
+                    appendLog("Load SQL (${index + 1}/${sqlFiles.size}): ${file.absolutePath}")
                     try {
-                        indicator.isIndeterminate = true
-
-                        // Fix for Windows: Ensure database exists before sourcing,
-                        // as the mysql client fails if the DB passed via -D is unknown.
-                        indicator.text = "Ensuring database '$dbName' exists..."
-                        ensureDatabaseExists(dbName)
-
-                        indicator.text = "Opening SQL file..."
-                        appendLog("Loading SQL script ${virtualFile.path} into '$dbName'...")
-
-                        virtualFile.inputStream.use { `is` ->
-                            indicator.text = "Executing SQL statements (this may take a while for large files)..."
-                            currentDb.source(`is`, null, null, dbName)
+                        FileInputStream(file).use { input ->
+                            currentDb.source(input, null, null, dbName)
                         }
-
-                        appendLog("SQL script executed: ${virtualFile.name}")
-                        showNotification("Successfully executed SQL script: ${virtualFile.name}", NotificationType.INFORMATION)
+                        appendLog("Load SQL OK: ${file.name}")
                     } catch (e: Exception) {
-                        appendLog("Failed to execute SQL ${virtualFile.name}: ${e.message}")
-                        LOG.error("Failed to execute SQL script: ${virtualFile.path}", e)
-                        showNotification("Failed to execute SQL: ${e.message}", NotificationType.ERROR)
+                        appendLog("Load SQL FAILED at ${file.name} (${index + 1}/${sqlFiles.size}): ${e.message}. Batch stopped.")
+                        LOG.error("Failed to execute SQL script: ${file.absolutePath}", e)
+                        showNotification(
+                            "SQL load stopped at ${file.name}: ${e.message}",
+                            NotificationType.ERROR
+                        )
+                        return
                     }
                 }
-            }.queue()
-        }
+                indicator.fraction = 1.0
+                appendLog("Load SQL finished: ${sqlFiles.size} file(s) into '$dbName'.")
+                showNotification("Loaded ${sqlFiles.size} SQL file(s) into '$dbName'.", NotificationType.INFORMATION)
+                refreshHealthInfo()
+            }
+        }.queue()
     }
 
     fun isRunning(): Boolean = state == DbState.RUNNING
 
-    fun getDataDir(): File =
-        File("${project.basePath}${File.separator}.idea${File.separator}mariadb4j${File.separator}data")
+    fun getDataDir(): File {
+        val custom = MariaDB4jSettings.getInstance(project).state.customDataDir.trim()
+        return if (custom.isNotEmpty()) File(custom)
+        else File("${project.basePath}${File.separator}.idea${File.separator}mariadb4j${File.separator}data")
+    }
+
+    fun getBackupDir(): File =
+        File("${project.basePath}${File.separator}.idea${File.separator}mariadb4j${File.separator}backups")
 
     fun getConnectionInfo(): ConnectionInfo {
         val settings = MariaDB4jSettings.getInstance(project).state
@@ -353,6 +542,7 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
                     }
                     appendLog("Database '$dbName' has been reset.")
                     showNotification("Database '$dbName' has been reset.", NotificationType.INFORMATION)
+                    refreshHealthInfo()
                 } catch (e: Exception) {
                     appendLog("Reset of '$dbName' aborted/failed: ${e.message}")
                     LOG.error("Reset failed", e)
@@ -363,9 +553,7 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
     }
 
     private fun backupDatabase(currentDb: DB, dbName: String): File {
-        val backupDir = File(
-            "${project.basePath}${File.separator}.idea${File.separator}mariadb4j${File.separator}backups"
-        )
+        val backupDir = getBackupDir()
         if (!backupDir.exists() && !backupDir.mkdirs()) {
             throw IllegalStateException("Cannot create backup directory ${backupDir.absolutePath}")
         }
@@ -381,10 +569,99 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
         return backupFile
     }
 
+    /** Export Backup button: dump to backups/ with a timestamped name. */
+    fun exportBackup() {
+        val currentDb = db ?: run {
+            showNotification("Database is not running.", NotificationType.WARNING)
+            return
+        }
+        val dbName = MariaDB4jSettings.getInstance(project).state.databaseName
+        object : Task.Backgroundable(project, "Backing Up Database '$dbName'") {
+            override fun run(indicator: ProgressIndicator) {
+                indicator.isIndeterminate = true
+                try {
+                    val backupFile = backupDatabase(currentDb, dbName)
+                    appendLog("Backup written to ${backupFile.absolutePath} (${backupFile.length()} bytes)")
+                    showNotification("Backup written to ${backupFile.name}", NotificationType.INFORMATION)
+                } catch (e: Exception) {
+                    appendLog("Backup of '$dbName' failed: ${e.message}")
+                    LOG.error("Backup failed", e)
+                    showNotification("Backup failed: ${e.message}", NotificationType.ERROR)
+                }
+            }
+        }.queue()
+    }
+
+    /** Backup files, newest first. */
+    fun listBackups(): List<File> {
+        val dir = getBackupDir()
+        if (!dir.isDirectory) return emptyList()
+        return dir.listFiles { f -> f.isFile && f.extension.equals("sql", ignoreCase = true) }
+            ?.sortedByDescending { it.lastModified() } ?: emptyList()
+    }
+
+    /**
+     * Restore = ensure database exists, then source the backup file into it.
+     * Caller (UI) confirms first and decides [backupFirst].
+     */
+    fun restoreBackup(backupFile: File, backupFirst: Boolean) {
+        val currentDb = db ?: run {
+            showNotification("Database is not running.", NotificationType.WARNING)
+            return
+        }
+        val dbName = MariaDB4jSettings.getInstance(project).state.databaseName
+        object : Task.Backgroundable(project, "Restoring ${backupFile.name} into '$dbName'") {
+            override fun run(indicator: ProgressIndicator) {
+                indicator.isIndeterminate = true
+                try {
+                    if (backupFirst) {
+                        indicator.text = "Backing up current '$dbName' first..."
+                        val safety = backupDatabase(currentDb, dbName)
+                        appendLog("Pre-restore backup written to ${safety.absolutePath}")
+                    }
+                    indicator.text = "Ensuring database '$dbName' exists..."
+                    ensureDatabaseExists(dbName)
+                    indicator.text = "Restoring ${backupFile.name}..."
+                    appendLog("Restoring ${backupFile.absolutePath} into '$dbName'...")
+                    FileInputStream(backupFile).use { input ->
+                        currentDb.source(input, null, null, dbName)
+                    }
+                    appendLog("Restore finished: ${backupFile.name} -> '$dbName'.")
+                    showNotification("Restored ${backupFile.name} into '$dbName'.", NotificationType.INFORMATION)
+                    refreshHealthInfo()
+                } catch (e: Exception) {
+                    appendLog("Restore of ${backupFile.name} failed: ${e.message}")
+                    LOG.error("Restore failed", e)
+                    showNotification("Restore failed: ${e.message}", NotificationType.ERROR)
+                }
+            }
+        }.queue()
+    }
+
+    /** Opens a folder in the OS file manager; safe no-op with log on failure. */
+    fun openFolder(dir: File) {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                if (!dir.exists()) dir.mkdirs()
+                val os = System.getProperty("os.name").lowercase()
+                val command = when {
+                    os.contains("win") -> listOf("explorer.exe", dir.absolutePath)
+                    os.contains("mac") -> listOf("open", dir.absolutePath)
+                    else -> listOf("xdg-open", dir.absolutePath)
+                }
+                ProcessBuilder(command).start()
+                appendLog("Opened folder ${dir.absolutePath}")
+            } catch (e: Exception) {
+                appendLog("Could not open folder ${dir.absolutePath}: ${e.message}")
+                showNotification("Could not open folder: ${dir.absolutePath}", NotificationType.WARNING)
+            }
+        }
+    }
+
     fun integrateWithDatabaseExplorer() {
         try {
             Class.forName("com.intellij.database.dataSource.LocalDataSourceManager")
-            appendLog("Auto Connect: Database Tools detected, automatic data source creation is not implemented yet.")
+            appendLog("Auto Connect: Database Tools detected, automatic data source creation is not implemented yet (see docs/Feature_Roadmap.md).")
             showNotification("Database Tools detected. Automatic integration is coming soon!", NotificationType.INFORMATION)
         } catch (e: ClassNotFoundException) {
             appendLog("Auto Connect: Database Tools not found, connect manually with the JDBC URL.")
@@ -393,9 +670,122 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
     }
 
     /**
-     * Collects table list and key-table row counts. The full, untruncated
-     * result is delivered to [onResult] (on a background thread), written to
-     * the log, and summarized in a short notification.
+     * Query Console backend: feeds [sql] to the mariadb client over stdin in
+     * batch mode (tab-separated output, header row kept). Result text with a
+     * footer (exit code + elapsed ms) goes to [onResult] on a background
+     * thread. Dangerous-statement confirmation is the UI's job.
+     */
+    fun executeQuery(sql: String, onResult: (String) -> Unit) {
+        val trimmed = sql.trim()
+        if (trimmed.isEmpty()) {
+            onResult("(empty query)")
+            return
+        }
+        if (db == null) {
+            onResult("Database is not running.")
+            return
+        }
+        addQueryHistory(trimmed)
+        val settings = MariaDB4jSettings.getInstance(project).state
+        val port = settings.port
+        val dbName = settings.databaseName
+
+        object : Task.Backgroundable(project, "Executing Query") {
+            override fun run(indicator: ProgressIndicator) {
+                indicator.isIndeterminate = true
+                val mariadbBin = findMariadbBinary()
+                if (mariadbBin == null || !mariadbBin.exists()) {
+                    onResult("Could not find 'mariadb' client.")
+                    return
+                }
+                appendLog("Query: ${trimmed.lineSequence().first().take(120)}")
+                val started = System.currentTimeMillis()
+                try {
+                    val process = ProcessBuilder(
+                        mariadbBin.absolutePath,
+                        "-h", "127.0.0.1",
+                        "-P", port.toString(),
+                        "-u", "root",
+                        "-D", dbName,
+                        "--batch"
+                    ).redirectErrorStream(true).start()
+
+                    // Feed SQL on a side thread so a large result set cannot
+                    // deadlock against a full stdin pipe.
+                    val writer = Thread {
+                        try {
+                            process.outputStream.use { out ->
+                                out.write(trimmed.toByteArray(Charsets.UTF_8))
+                                out.flush()
+                            }
+                        } catch (ignored: Exception) {
+                        }
+                    }
+                    writer.isDaemon = true
+                    writer.start()
+
+                    val output = process.inputStream.bufferedReader(Charsets.UTF_8).readText()
+                    val exit = process.waitFor()
+                    writer.join(2000)
+                    val elapsed = System.currentTimeMillis() - started
+                    appendLog("Query finished: exit $exit, $elapsed ms")
+                    val body = output.trimEnd().ifEmpty { "(no output)" }
+                    onResult("$body\n\n[exit $exit · $elapsed ms]")
+                } catch (e: Exception) {
+                    val elapsed = System.currentTimeMillis() - started
+                    appendLog("Query failed: ${e.message}")
+                    onResult("Query failed: ${e.message}\n\n[$elapsed ms]")
+                }
+            }
+        }.queue()
+    }
+
+    /**
+     * Tables tab backend: table name + approximate rows/size from
+     * information_schema (InnoDB estimates, not exact counts).
+     */
+    fun listTables(onResult: (List<TableInfo>, String?) -> Unit) {
+        if (db == null) {
+            onResult(emptyList(), "Database is not running.")
+            return
+        }
+        val settings = MariaDB4jSettings.getInstance(project).state
+        object : Task.Backgroundable(project, "Listing Tables") {
+            override fun run(indicator: ProgressIndicator) {
+                indicator.isIndeterminate = true
+                try {
+                    val mariadbBin = findMariadbBinary()
+                        ?: throw IllegalStateException("Could not find 'mariadb' client.")
+                    val rows = queryRows(
+                        mariadbBin, settings.port,
+                        "SELECT table_name, IFNULL(table_rows, -1), " +
+                            "IFNULL(data_length, 0) + IFNULL(index_length, 0) " +
+                            "FROM information_schema.tables " +
+                            "WHERE table_schema = '${settings.databaseName}' ORDER BY table_name;"
+                    )
+                    val tables = rows.mapNotNull { cols ->
+                        if (cols.isEmpty()) null
+                        else TableInfo(
+                            name = cols[0],
+                            rowsApprox = cols.getOrNull(1)?.toLongOrNull()?.takeIf { it >= 0 },
+                            sizeBytes = cols.getOrNull(2)?.toLongOrNull()
+                        )
+                    }
+                    tableCount = tables.size
+                    appendLog("Tables refresh: ${tables.size} table(s) in '${settings.databaseName}'.")
+                    onResult(tables, null)
+                } catch (e: Exception) {
+                    appendLog("Tables refresh failed: ${e.message}")
+                    onResult(emptyList(), "Failed to list tables: ${e.message}")
+                }
+            }
+        }.queue()
+    }
+
+    /**
+     * Collects table list and key-table row counts (key tables come from
+     * settings). The full result goes to [onResult] on a background thread,
+     * is written to the log, and summarized in a short notification.
      */
     fun verifyDatabase(onResult: (String) -> Unit) {
         if (db == null) {
@@ -427,6 +817,7 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
                         mariadbBin, port,
                         "SELECT table_name FROM information_schema.tables WHERE table_schema = '$dbName' ORDER BY table_name;"
                     )
+                    tableCount = tables.size
 
                     val result = StringBuilder()
                     if (tables.isEmpty()) {
@@ -434,13 +825,14 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
                     } else {
                         result.append("Database '$dbName' contains ${tables.size} tables.\n")
 
-                        val keyTables = arrayOf("accounts", "characters", "etcitem", "droplist")
+                        val keyTables = settings.keyTables.split(',')
+                            .map { it.trim() }.filter { it.isNotEmpty() }
                         val presentKeyTables = keyTables.filter { tables.contains(it) }
                         if (presentKeyTables.isNotEmpty()) {
                             result.append("\nKey Table Status:\n")
                             for (kt in presentKeyTables) {
                                 val count = try {
-                                    queryColumn(mariadbBin, port, "SELECT COUNT(*) FROM $dbName.$kt;")
+                                    queryColumn(mariadbBin, port, "SELECT COUNT(*) FROM `$dbName`.`$kt`;")
                                         .firstOrNull() ?: "?"
                                 } catch (ignored: Exception) {
                                     "?"
@@ -474,29 +866,31 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
         }.queue()
     }
 
-    /** Runs one query through the mariadb client, returns the first column. */
-    private fun queryColumn(mariadbBin: File, port: Int, sql: String): List<String> {
+    /** Runs one query through the mariadb client, returns tab-separated rows. */
+    private fun queryRows(mariadbBin: File, port: Int, sql: String): List<List<String>> {
         val process = ProcessBuilder(
             mariadbBin.absolutePath,
             "-h", "127.0.0.1",
             "-P", port.toString(),
+            "-u", "root",
+            "--batch",
+            "--skip-column-names",
             "-e", sql
         ).start()
-        val rows = mutableListOf<String>()
-        BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
-            var first = true
+        val rows = mutableListOf<List<String>>()
+        BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8)).use { reader ->
             var line: String?
             while (reader.readLine().also { line = it } != null) {
-                if (first) {
-                    first = false
-                    continue
-                }
-                rows.add(line!!.trim())
+                rows.add(line!!.split('\t'))
             }
         }
         process.waitFor()
         return rows
     }
+
+    /** Runs one query through the mariadb client, returns the first column. */
+    private fun queryColumn(mariadbBin: File, port: Int, sql: String): List<String> =
+        queryRows(mariadbBin, port, sql).mapNotNull { it.firstOrNull()?.trim() }
 
     private fun findMariadbBinary(): File? {
         val platformKey = PlatformDetector.getPlatformKey()
@@ -537,6 +931,7 @@ class MariaDB4jProjectService(private val project: Project) : Disposable {
     companion object {
         const val VERSION = "11.4.5"
         private const val MAX_LOG_LINES = 500
+        private const val MAX_QUERY_HISTORY = 20
         private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
         private val BACKUP_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
     }
