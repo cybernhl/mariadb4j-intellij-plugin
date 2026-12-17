@@ -5,10 +5,9 @@ import com.intellij.openapi.startup.ProjectActivity
 
 class MariaDB4jStartupActivity : ProjectActivity {
     override suspend fun execute(project: Project) {
-        val settings = MariaDB4jSettings.getInstance(project)
-        if (settings.state.autoStart) {
-            val service = project.getService(MariaDB4jProjectService::class.java)
-            service.startDB()
-        }
+        // Starts every profile with autoStart=true, capped by
+        // maxRunningInstances; skipped profiles are logged explicitly.
+        val service = project.getService(MariaDB4jProjectService::class.java)
+        service.startAutoStartProfiles()
     }
 }

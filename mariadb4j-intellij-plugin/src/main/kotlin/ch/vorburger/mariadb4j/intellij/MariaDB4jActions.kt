@@ -7,8 +7,9 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindowManager
 
 /**
- * Tools-menu actions. Each delegates to the project service; update() only
- * reads the volatile state, so it is safe on a background thread.
+ * Tools-menu actions. Each delegates to the project service and acts on
+ * the currently selected instance profile; update() only reads the
+ * volatile state, so it is safe on a background thread.
  */
 abstract class MariaDB4jServiceAction : AnAction() {
 

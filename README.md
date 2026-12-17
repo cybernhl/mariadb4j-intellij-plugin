@@ -12,6 +12,7 @@
 - **零安裝 (Zero Install)**：插件會根據作業系統與架構（Windows, macOS Intel/M1/M2, Linux）自動下載對應的 MariaDB 二進制文件。
 - **100% MySQL 相容**：原生支援 `NOW()`, `TINYINT`, `JSON` 等 MySQL 語法，與生產環境保持一致。
 - **項目級隔離**：預設將數據儲存在專案目錄內的 `.idea/mariadb4j/data`，實現不同專案間的資料隔離。
+- **多實例 (Multi-Instance)**：同一個專案可建立多個實例 profile（例如 Company A / Company B、產品 A / 產品 B），各自有 port、database、字元集與 data 目錄，可同時運行並在面板上方切換；下方所有操作（Query/Tables/Verify/Log/Backup）都作用於目前選取的實例。舊版單實例設定會自動遷移成名為 Default 的 profile，沿用原 `.idea/mariadb4j/data` 路徑，既有資料不消失；新實例預設資料放在 `.idea/mariadb4j/instances/<slug>/data`，備份同理分子目錄。
 - **一鍵式管理**：
   - **Start / Stop / Restart**：快速控制資料庫生命週期；預設 port 被占用時會自動改用可用 port，並在面板明說實際 port。
   - **Load SQL**：載入 `*.sql` 腳本進行數據初始化或 Schema 更新，支援一次選取多檔或整個資料夾依序匯入。
@@ -21,7 +22,9 @@
   - **Tables 分頁**：瀏覽資料表、列數近似值與大小，可對單表執行 `SELECT * LIMIT 100` 快速預覽。
   - **Status Verification**：Verify 結果直接顯示在面板，快速查看關鍵表列數與數據統計；面板同時顯示連線資訊與健康資訊（uptime、MariaDB 版本、資料表數量）。
   - **Log 主控台**：面板內顯示插件與 `mariadbd` 輸出，方便判讀啟動失敗原因。
-  - **Tools 選單**：主要操作同時掛到 IDE 的 Tools 選單，不必先打開面板才能執行。
+  - **Tools 選單**：主要操作同時掛到 IDE 的 Tools 選單，不必先打開面板才能執行（作用於目前選取的實例）。
+  - **性能限制**：每個實例可選資源 preset（Light 64MB/20 連線、Normal 256MB/100 連線、Custom 手填記憶體上限與最大連線數），啟動時以 `innodb-buffer-pool-size` / `max-connections` 等參數傳給 mariadbd；另有同時啟動實例數上限（Settings，預設 3）與 per-instance 閒置自動停止（分鐘，0=關閉；只看插件操作，外部程式長連線不計）。
+  - **跨實例串聯輔助**：Query Console 的「Cross-Instance SQL...」可選來源實例＋表名，產生 FEDERATED 建表 SQL 範本填入編輯器供檢查修改後自行執行（需欄位定義與來源表一致、FEDERATED 引擎可用）。同一實例內的多個 schema 則可直接跨 schema JOIN，不需要 FEDERATED。
 - **Settings 擴充**：可設定 `characterSet`（字元集）、`customDataDir`（自訂 data 目錄）與 `keyTables`（Verify 檢查的關鍵表清單）。
 - **Auto Connect（尚未實作）**：目前仍是 stub，僅偵測 Database Tools 相關狀態，不會自動建立 data source 或寫入 `.idea/dataSources.xml`；評估見 [docs/Feature_Roadmap.md](docs/Feature_Roadmap.md)。
 
@@ -35,7 +38,7 @@
 
 ### 2. 使用步驟
 1. 安裝插件後，在 IDE 右側或底部工具欄找到 **MariaDB4j** 面板。
-2. 點擊 **Start**：插件會自動偵測環境，首次啟動會下載約 50-100MB 的 MariaDB Binary。若預設 port 被占用，插件會自動改用可用 port 並在面板明說實際 port，請以面板顯示的連線資訊為準。
+2. 在面板上方選擇實例（預設只有 Default；按 **Add** 可新增第二個實例，自動配下一個未用 port），點擊 **Start**：插件會自動偵測環境，首次啟動會下載約 50-100MB 的 MariaDB Binary。若預設 port 被占用，插件會自動改用可用 port 並在面板明說實際 port，請以面板顯示的連線資訊為準。**Start All / Stop All** 可一次啟停所有實例（受同時啟動上限約束）。
 3. 點擊 **Load SQL**：選擇專案中的 SQL 初始化腳本進行執行，可一次選取多檔或整個資料夾。
 4. **連接資料庫**：
    - **JDBC URL**: `jdbc:mariadb://localhost:3306/test` (預設；實際 port 以面板連線資訊為準)。
@@ -50,7 +53,8 @@
 - **環境自我檢測**：啟動前自動檢查 OS 層級的依賴（如 `openssl`, `libncurses`），並在缺失時提供安裝建議。
 - **生命週期綁定**：支援隨專案開啟自動啟動，隨專案關閉自動停止（可在 Settings 中配置）。
 - **進程監控**：透過 Java 代碼精確控制 `mysqld` 守護進程，確保不會產生殭屍進程；面板以狀態機呈現啟動／運行／停止／錯誤狀態，並顯示 uptime、版本與資料表數量等健康資訊。
-- **可配置項**：Settings 提供 `characterSet`、`customDataDir`、`keyTables` 等設定，適應不同私服專案的字元集、data 位置與關鍵表清單。
+- **可配置項**：Settings 提供 Default 實例欄位、`keyTables` 與同時啟動實例數上限；各實例 profile（port、字元集、data 目錄、資源 preset/上限、autoStart、閒置自動停止）在面板上方以 Add/Edit/Duplicate/Remove 管理。移除實例不會刪除其 data 目錄。
+- **A/B 模擬範例**：建立 `Company A`（port 3306）與 `Company B`（port 3307）兩個實例，各自 Load SQL 匯入 schema，應用程式分別連兩個 JDBC URL 即可模擬跨公司部署；要跨實例查表，用 Query Console 的 Cross-Instance SQL 產生 FEDERATED 範本，或先 Backup 一邊、Restore/Load 到另一邊的另一個 schema 後同實例 JOIN。若只是同版本多套資料，同一實例多 schema 更省資源且可直接 JOIN，見 [docs/Feature_Roadmap.md](docs/Feature_Roadmap.md) 第 5 章。
 - **建置**：專案已補齊 Gradle wrapper，可直接以 `./gradlew` 建置，不需預先安裝 Gradle。
 
 ---

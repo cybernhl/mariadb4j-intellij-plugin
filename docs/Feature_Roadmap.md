@@ -124,7 +124,18 @@ Databee、Lattice 與 JetBrains Database Tools 已覆蓋 schema 瀏覽、SQL 補
 - **Tools 選單 actions**：主要操作同時掛到 IDE 的 Tools 選單，不必先打開面板才能執行。
 - **Gradle wrapper**：補齊 wrapper，讓專案能以 `./gradlew` 一致地建置與執行沙盒測試。
 
-### 3.3 尚未實作（避免誤解）
+### 3.3 第三批（多實例）
+
+- **InstanceProfile 清單**：每筆含 id/name/port/databaseName/characterSet/customDataDir/memoryLimitMb/maxConnections/preset(LIGHT/NORMAL/CUSTOM)/autoStart/idleStopMinutes，持久化於 settings；全域 maxRunningInstances（預設 3）與 selectedProfileId。舊單組設定遷移為 Default profile，沿用舊 `.idea/mariadb4j/data` 與 backups 路徑；新 profile 預設 `.idea/mariadb4j/instances/<slug>/data`（備份同理）。
+- **InstanceManager 式 service**：每 profile 一個 runtime（db、DbState、lastError、log buffer、query history、startedAt、serverVersion、tableCount、activePort），ConcurrentHashMap 管理；所有操作以 profileId 為參數、預設 selected，Tools actions 作用於 selected。狀態/log listener 帶 profileId，UI 只顯示 selected 的 log。
+- **Log 分流**：core `DB.outputLineListener` per-instance，dispatcher 以 constructor 參數接收；全域 companion listener 僅作 fallback，多實例不混流。
+- **性能限制**：啟動加 `--innodb-buffer-pool-size`（16..8192MB 驗證）、`--max-connections`（10..1000）；LIGHT preset 額外 `--performance-schema=OFF`、`--table-open-cache=64`、`--key-buffer-size=8M`。同時 active 實例達上限時 Start 拒絕並通知；idle auto-stop 定期檢查（30 秒）最後插件操作時間，逾時自動 stop（外部連線不計，預設關閉）。
+- **Port 管理**：profile 間 port 唯一性驗證；新增/複製自動配下一個未占用 port；Start 前占用檢查只換該 profile 的 port 並明說。
+- **UI**：Tool Window 頂部實例下拉（名稱＋port＋狀態）、Add/Edit（DialogWrapper 表單含驗證）/Duplicate/Remove（運行中先確認並先 stop；不刪 data 目錄並明說路徑）、Start All/Stop All；切換實例刷新連線資訊/狀態/log/history/tables/verify。
+- **跨實例串聯輔助**：Cross-Instance SQL 產生 FEDERATED 建表範本（欄位 TODO、INSTALL SONAME 說明）填入 Query Console，不自動執行。
+- **其他**：Settings 頁加 maxRunningInstances（profile 編輯以 Tool Window 為主）；StartupActivity 啟動所有 autoStart profiles（受上限約束、跳過時 log 明說）；dispose 依全域 autoStop 停所有實例；BinaryDownloader 多實例同時首次啟動只下載一次、callback 排隊。
+
+### 3.4 尚未實作（避免誤解）
 
 - **Auto Connect 仍是 stub**：目前僅偵測 Database Tools 相關狀態，尚未真正寫入 `.idea/dataSources.xml`，也不會自動建立 data source。是否實作與如何實作，見第 4.1 節的風險評估。
 
@@ -168,11 +179,9 @@ Databee、Lattice 與 JetBrains Database Tools 已覆蓋 schema 瀏覽、SQL 補
 - **風險**：大結果集匯出可能佔用大量記憶體；CSV 跳脫、NULL 表示、編碼（UTF-8／Big5）等細節若處理不一致，匯出檔會難以再利用。
 - **前提**：Query Console 結果模型穩定；先限定匯出目前查詢結果，不做整表／整庫匯出（那是 Backup 的工作）。
 
-### 4.6 多實例 profiles
+### 4.6 多實例 profiles（已實作，見 3.3 與第 5 章）
 
-- **價值**：同一專案可保留多組實例設定（不同 port、data 目錄、字元集），方便對照不同私服版本或測試資料集，不必手動改設定來回切換。
-- **風險**：多實例同時運行時 port 與 data 目錄衝突管理變複雜；UI 與狀態機都要從單實例改為多實例，改動面大。
-- **前提**：先確認真實需求是「多組設定切換」還是「同時運行多個實例」；若只是前者，seed profiles（4.3）可能已足夠，成本低得多。
+- 第三批已完成同時運行多實例；剩餘限制見 5.7。
 
 ### 4.7 Status bar widget
 
@@ -194,7 +203,7 @@ Databee、Lattice 與 JetBrains Database Tools 已覆蓋 schema 瀏覽、SQL 補
 
 ## 5. 多實例評估（A/B 公司、A/B 產品模擬）
 
-需求情境：同時模擬多套環境（例如 A 公司與 B 公司、A 產品與 B 產品各一顆 DB），甚至跨 DB 串聯查詢，並能限制每個實例的資源用量。本節只做評估，未實作。
+需求情境：同時模擬多套環境（例如 A 公司與 B 公司、A 產品與 B 產品各一顆 DB），甚至跨 DB 串聯查詢，並能限制每個實例的資源用量。本節原為評估，第三批已依此設計實作（見 3.3）；5.7 列剩餘限制。
 
 ### 5.1 先分清三個層次
 
@@ -244,8 +253,17 @@ Databee、Lattice 與 JetBrains Database Tools 已覆蓋 schema 瀏覽、SQL 補
 - **Idle auto-stop**：實例閒置 N 分鐘（無查詢/連線）自動停止釋放資源，可 per-profile 開關；需注意私服長連線會被誤判，預設關閉。
 - 注意：這些參數多數需重啟實例才生效，UI 要明說「下次啟動套用」。
 
-### 5.6 分階段實作建議
+### 5.6 分階段實作建議（歷史紀錄）
 
 1. **階段一（先做，低成本）同實例多 schema 支援**：settings 加 schema 清單或「切換目前 database」下拉；Load SQL/Verify/Tables/Query Console 可選目標 schema；一鍵建立新 schema（`CREATE DATABASE`）。這已覆蓋多數 A/B 模擬與跨 schema JOIN，完全不用改狀態機。
 2. **階段二 多實例 profiles**：InstanceProfile＋InstanceManager＋UI 清單＋log per-DB 分流＋同時啟動上限。此階段改動面大（service/UI/settings 全動），需獨立一批並保留單實例預設行為。
 3. **階段三 性能限制與進階串聯**：memory preset/addArg 參數、idle auto-stop；跨實例串聯先提供 dump/restore 快照捷徑（把 B 實例某 schema 同步進 A 實例），FEDERATED/CONNECT 與 replication 僅在有明確需求時再評估。
+
+### 5.7 第三批實作後剩餘限制
+
+- **同實例多 schema 專屬 UI 未做**：目前每個 profile 對應一個 databaseName；同實例其他 schema 仍可用 Query Console 以 `schema.table` 直接查詢/JOIN，但 Load SQL/Verify/Tables 只作用於 profile 的 databaseName。階段一的 schema 下拉切換仍是候選。
+- **FEDERATED 只產生範本**：不自動建表、不自動抓來源表欄位定義（需使用者對照 SHOW CREATE TABLE 補 TODO），也不保證目標 MariaDB 已啟用 FEDERATED 引擎；跨實例即時 JOIN 的效能/型別相容性未驗證。
+- **Idle auto-stop 只看插件操作**：Query/Load/Verify/Tables/Backup 等更新 lastActivityAt；私服程式的外部長連線不計，開啟 idle auto-stop 的實例可能在私服連著時被停，預設關閉且 UI/文件均有說明。
+- **資源參數需重啟生效**：preset/memory/connections/port/dataDir/charset 編輯後對運行中實例不即時套用，Edit 對話框與 log 均明說下次啟動套用；改名會改變預設 data 目錄 slug（除非設 customDataDir），對話框有警告。
+- **未在真 IDEA / 真 MariaDB 驗證**：多實例同時啟動、log 分流、FEDERATED 範本、idle auto-stop、settings XML 序列化往返均只有編譯層級驗證（IDEA 2024.1 jars + Kotlin compiler），需使用者實機試裝回報。
+- **Replication 未做**：跨實例即時同步仍建議 dump/restore 快照或應用層串聯。

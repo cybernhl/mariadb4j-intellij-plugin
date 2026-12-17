@@ -15,6 +15,13 @@ object BinaryDownloader {
     private val LOG = Logger.getInstance(BinaryDownloader::class.java)
     private const val VERSION = "11.4.5" // Stable version
 
+    // Multi-instance: several instances may Start at once on first use.
+    // Only one download runs; later callers queue their callbacks instead
+    // of downloading/extracting into the same directory concurrently.
+    private val downloadLock = Any()
+    private var downloadInProgress = false
+    private val pendingCallbacks = mutableListOf<Pair<Runnable, (Exception) -> Unit>>()
+
     /**
      * Ensures the MariaDB binaries (and OS dependencies) are present.
      * Exactly one of [onComplete] / [onError] is invoked; when a download is
@@ -34,6 +41,14 @@ object BinaryDownloader {
         if (binariesExist && missingDeps.isEmpty()) {
             onComplete.run()
             return
+        }
+
+        synchronized(downloadLock) {
+            if (downloadInProgress) {
+                pendingCallbacks.add(onComplete to onError)
+                return
+            }
+            downloadInProgress = true
         }
 
         object : Task.Backgroundable(project, "Downloading MariaDB Binaries and Dependencies") {
@@ -90,13 +105,31 @@ object BinaryDownloader {
                         setExecutablePermissions(binDir)
                     }
 
-                    onComplete.run()
+                    finishDownload(onComplete, onError, null)
                 } catch (e: Exception) {
                     LOG.error("Failed to download MariaDB binaries or dependencies", e)
-                    onError(e)
+                    finishDownload(onComplete, onError, e)
                 }
             }
         }.queue()
+    }
+
+    /** Runs this caller's callback plus every queued one, exactly once each. */
+    private fun finishDownload(onComplete: Runnable, onError: (Exception) -> Unit, failure: Exception?) {
+        val queued: List<Pair<Runnable, (Exception) -> Unit>>
+        synchronized(downloadLock) {
+            queued = pendingCallbacks.toList()
+            pendingCallbacks.clear()
+            downloadInProgress = false
+        }
+        val all = listOf(onComplete to onError) + queued
+        for ((complete, error) in all) {
+            try {
+                if (failure == null) complete.run() else error(failure)
+            } catch (ignored: Exception) {
+                LOG.warn("Binary download callback failed", ignored)
+            }
+        }
     }
 
     private fun extractDeb(archive: File, destination: File) {

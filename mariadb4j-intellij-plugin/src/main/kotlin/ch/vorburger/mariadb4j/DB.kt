@@ -14,6 +14,18 @@ import kotlin.io.path.listDirectoryEntries
 
 open class DB(val configuration: DBConfiguration) {
 
+    /**
+     * Per-instance sink for mariadbd/client/dump output lines. Set before
+     * [start] (or pass via [newEmbeddedDB] overload so install output is
+     * captured too). Each instance has its own, so multi-instance logs
+     * never mix; see [MariaDBOutputStreamLogDispatcher].
+     */
+    @Volatile
+    var outputLineListener: ((String) -> Unit)? = null
+
+    private fun newLogDispatcher(): MariaDBOutputStreamLogDispatcher =
+        MariaDBOutputStreamLogDispatcher(outputLineListener)
+
     private val logger = LoggerFactory.getLogger(DB::class.java)
 
     private lateinit var baseDir: File
@@ -27,8 +39,13 @@ open class DB(val configuration: DBConfiguration) {
     companion object {
         @JvmStatic
         @Throws(ManagedProcessException::class)
-        fun newEmbeddedDB(config: DBConfiguration): DB {
+        fun newEmbeddedDB(config: DBConfiguration): DB = newEmbeddedDB(config, null)
+
+        @JvmStatic
+        @Throws(ManagedProcessException::class)
+        fun newEmbeddedDB(config: DBConfiguration, outputLineListener: ((String) -> Unit)?): DB {
             val db = DB(config)
+            db.outputLineListener = outputLineListener
             db.prepareDirectories()
             try {
                 val dataPath = config.dataDir.toPath()
@@ -58,7 +75,7 @@ open class DB(val configuration: DBConfiguration) {
         logger.info("Installing a new embedded database to: $baseDir")
         val installDbCmdFile = configuration.getExecutable(Executable.InstallDB)
         val builder = ManagedProcessBuilder(installDbCmdFile)
-        builder.setOutputStreamLogDispatcher(MariaDBOutputStreamLogDispatcher())
+        builder.setOutputStreamLogDispatcher(newLogDispatcher())
         builder.environment[configuration.osLibraryEnvironmentVarName] = libDir.absolutePath
         builder.setWorkingDirectory(baseDir)
         if (!configuration.isWindows) {
@@ -116,7 +133,7 @@ open class DB(val configuration: DBConfiguration) {
     @Synchronized
     internal fun startPreparation(): ManagedProcess {
         val builder = ManagedProcessBuilder(configuration.getExecutable(Executable.Server))
-        builder.setOutputStreamLogDispatcher(MariaDBOutputStreamLogDispatcher())
+        builder.setOutputStreamLogDispatcher(newLogDispatcher())
         builder.environment[configuration.osLibraryEnvironmentVarName] = libDir.absolutePath
         builder.addArgument("--no-defaults")
         builder.addArgument("--console")
@@ -236,7 +253,7 @@ open class DB(val configuration: DBConfiguration) {
         logger.info("Running a $logInfoText")
         try {
             val builder = ManagedProcessBuilder(configuration.getExecutable(Executable.Client))
-            builder.setOutputStreamLogDispatcher(MariaDBOutputStreamLogDispatcher())
+            builder.setOutputStreamLogDispatcher(newLogDispatcher())
             builder.setWorkingDirectory(baseDir)
             builder.addArgument("--default-character-set=utf8")
             username?.takeIf { it.isNotEmpty() }?.let { builder.addArgument("-u", it) }
@@ -263,7 +280,7 @@ open class DB(val configuration: DBConfiguration) {
     @Throws(ManagedProcessException::class)
     open fun createDB(dbName: String, username: String?, password: String?) = run("create database if not exists `$dbName`;", username, password)
 
-    protected open fun getOutputStreamLogDispatcher(exec: String): MariaDBOutputStreamLogDispatcher = MariaDBOutputStreamLogDispatcher()
+    protected open fun getOutputStreamLogDispatcher(exec: String): MariaDBOutputStreamLogDispatcher = newLogDispatcher()
 
     @Synchronized
     @Throws(ManagedProcessException::class)
@@ -289,7 +306,7 @@ open class DB(val configuration: DBConfiguration) {
         if (adminExe.exists()) {
             try {
                 val builder = ManagedProcessBuilder(adminExe)
-                builder.setOutputStreamLogDispatcher(MariaDBOutputStreamLogDispatcher())
+                builder.setOutputStreamLogDispatcher(newLogDispatcher())
                 builder.addArgument("--port=${configuration.port}")
                 builder.addArgument("-h")
                 builder.addArgument("127.0.0.1")
@@ -400,7 +417,7 @@ open class DB(val configuration: DBConfiguration) {
         val builder = ManagedProcessBuilder(configuration.getExecutable(Executable.Dump))
         val outputStream = BufferedOutputStream(FileOutputStream(outputFile))
         builder.addStdOut(outputStream)
-        builder.setOutputStreamLogDispatcher(MariaDBOutputStreamLogDispatcher())
+        builder.setOutputStreamLogDispatcher(newLogDispatcher())
         builder.addArgument("--port=${configuration.port}")
         if (!configuration.isWindows) {
             builder.addFileArgument("--socket", absoluteSocketFile)

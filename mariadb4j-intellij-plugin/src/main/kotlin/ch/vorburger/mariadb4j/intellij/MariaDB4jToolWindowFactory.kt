@@ -4,10 +4,13 @@ import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.ui.ValidationInfo
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.ui.JBColor
+import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBPanel
 import com.intellij.ui.components.JBScrollPane
@@ -16,9 +19,12 @@ import com.intellij.ui.table.JBTable
 import com.intellij.ui.components.JBTextArea
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.content.ContentFactory
+import com.intellij.util.ui.FormBuilder
 import com.intellij.util.ui.JBUI
 import java.awt.BorderLayout
 import java.awt.Color
+import java.awt.Component
+import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.GridBagConstraints
@@ -31,9 +37,11 @@ import java.awt.event.MouseEvent
 import javax.swing.AbstractAction
 import javax.swing.BoxLayout
 import javax.swing.DefaultComboBoxModel
+import javax.swing.DefaultListCellRenderer
 import javax.swing.JButton
 import javax.swing.JComboBox
 import javax.swing.JComponent
+import javax.swing.JList
 import javax.swing.JPanel
 import javax.swing.JSplitPane
 import javax.swing.KeyStroke
@@ -54,6 +62,17 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
         val contentPanel = JBPanel<JBPanel<*>>(BorderLayout())
 
         private val service = project.getService(MariaDB4jProjectService::class.java)
+
+        // Instance selector row
+        private val profileModel = DefaultComboBoxModel<InstanceProfile>()
+        private val profileCombo = JComboBox(profileModel)
+        private var updatingProfileCombo = false
+        private val addProfileButton = JButton("Add", AllIcons.General.Add)
+        private val editProfileButton = JButton("Edit", AllIcons.Actions.Edit)
+        private val duplicateProfileButton = JButton("Duplicate", AllIcons.Actions.Copy)
+        private val removeProfileButton = JButton("Remove", AllIcons.General.Remove)
+        private val startAllButton = JButton("Start All", AllIcons.Actions.Execute)
+        private val stopAllButton = JButton("Stop All", AllIcons.Actions.Suspend)
 
         private val statusDot = JBLabel("●")
         private val statusLabel = JBLabel("Stopped")
@@ -88,6 +107,7 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
             text = "Results appear here. Ctrl+Enter executes."
         }
         private val executeButton = JButton("Execute (Ctrl+Enter)", AllIcons.Actions.Execute)
+        private val crossInstanceButton = JButton("Cross-Instance SQL...", AllIcons.Nodes.DataTables)
         private val historyModel = DefaultComboBoxModel<String>()
         private val historyCombo = JComboBox(historyModel)
         private var updatingHistory = false
@@ -106,7 +126,7 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
         private val verifyArea = JBTextArea().apply {
             isEditable = false
             lineWrap = true
-            text = "Press Verify while the database is running to inspect its tables."
+            text = "Press Verify while the instance is running to inspect its tables."
         }
         private val logArea = JBTextArea().apply { isEditable = false }
         private val tabs = JBTabbedPane()
@@ -115,17 +135,66 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
             if (service.state == DbState.RUNNING) refreshHealth()
         }
 
-        private val stateListener: (DbState) -> Unit = {
-            ApplicationManager.getApplication().invokeLater { refresh() }
-        }
-        private val logListener: (String) -> Unit = { line ->
+        private val stateListener: (String, DbState) -> Unit = { profileId, _ ->
             ApplicationManager.getApplication().invokeLater {
-                logArea.append(line + "\n")
-                logArea.caretPosition = logArea.document.length
+                profileCombo.repaint()
+                if (profileId == service.selectedProfileId()) refresh()
+                refreshInstanceButtons()
+            }
+        }
+        private val logListener: (String, String) -> Unit = { profileId, line ->
+            if (profileId == service.selectedProfileId()) {
+                ApplicationManager.getApplication().invokeLater {
+                    logArea.append(line + "\n")
+                    logArea.caretPosition = logArea.document.length
+                }
+            }
+        }
+        private val profilesListener: () -> Unit = {
+            ApplicationManager.getApplication().invokeLater {
+                refreshProfileCombo()
+                reloadSelectedInstanceViews()
+                refresh()
             }
         }
 
         init {
+            profileCombo.renderer = object : DefaultListCellRenderer() {
+                override fun getListCellRendererComponent(
+                    list: JList<*>?, value: Any?, index: Int,
+                    isSelected: Boolean, cellHasFocus: Boolean
+                ): Component {
+                    val component = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
+                    val profile = value as? InstanceProfile
+                    if (profile != null) {
+                        val dot = when (service.stateOf(profile.id)) {
+                            DbState.RUNNING -> "●"
+                            DbState.DOWNLOADING, DbState.STARTING, DbState.STOPPING -> "◐"
+                            DbState.ERROR -> "✖"
+                            DbState.STOPPED -> "○"
+                        }
+                        text = "$dot ${profile.name}  :${profile.port}  (${service.stateOf(profile.id)})"
+                    }
+                    return component
+                }
+            }
+            profileCombo.preferredSize = Dimension(JBUI.scale(280), profileCombo.preferredSize.height)
+            profileCombo.addActionListener {
+                if (!updatingProfileCombo) {
+                    (profileCombo.selectedItem as? InstanceProfile)?.let { service.selectProfile(it.id) }
+                }
+            }
+
+            val instanceRow = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(2)))
+            instanceRow.add(JBLabel("Instance:"))
+            instanceRow.add(profileCombo)
+            instanceRow.add(addProfileButton)
+            instanceRow.add(editProfileButton)
+            instanceRow.add(duplicateProfileButton)
+            instanceRow.add(removeProfileButton)
+            instanceRow.add(startAllButton)
+            instanceRow.add(stopAllButton)
+
             val header = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0))
             header.add(statusDot)
             header.add(statusLabel)
@@ -155,6 +224,7 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
             val top = JPanel()
             top.layout = BoxLayout(top, BoxLayout.Y_AXIS)
             top.border = JBUI.Borders.empty(6, 4, 2, 4)
+            top.add(instanceRow)
             top.add(header)
             top.add(connectionPanel)
             top.add(actions)
@@ -167,52 +237,147 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
             contentPanel.add(top, BorderLayout.NORTH)
             contentPanel.add(tabs, BorderLayout.CENTER)
 
-            startButton.addActionListener { service.startDB() }
-            stopButton.addActionListener { service.stopDB() }
-            restartButton.addActionListener { service.restartDB() }
-            loadSqlButton.addActionListener { service.loadSql() }
+            addProfileButton.addActionListener {
+                val created = service.addProfile()
+                editProfile(created)
+            }
+            editProfileButton.addActionListener { editProfile(service.selectedProfile()) }
+            duplicateProfileButton.addActionListener {
+                service.duplicateProfile(service.selectedProfileId())
+            }
+            removeProfileButton.addActionListener { confirmRemoveProfile() }
+            startAllButton.addActionListener { service.startAll() }
+            stopAllButton.addActionListener { service.stopAll() }
+
+            startButton.addActionListener { service.startDB(service.selectedProfileId()) }
+            stopButton.addActionListener { service.stopDB(service.selectedProfileId()) }
+            restartButton.addActionListener { service.restartDB(service.selectedProfileId()) }
+            loadSqlButton.addActionListener { service.loadSql(service.selectedProfileId()) }
             resetButton.addActionListener { confirmReset() }
-            backupButton.addActionListener { service.exportBackup() }
+            backupButton.addActionListener { service.exportBackup(service.selectedProfileId()) }
             restoreButton.addActionListener { chooseRestore() }
             verifyButton.addActionListener {
+                val profileId = service.selectedProfileId()
                 verifyArea.text = "Verifying..."
                 tabs.selectedIndex = TAB_VERIFY
-                service.verifyDatabase { text ->
+                service.verifyDatabase(profileId) { text ->
                     ApplicationManager.getApplication().invokeLater {
-                        verifyArea.text = text
-                        refreshHealth()
+                        if (profileId == service.selectedProfileId()) {
+                            verifyArea.text = text
+                            refreshHealth()
+                        }
                     }
                 }
             }
-            autoConnectButton.addActionListener { service.integrateWithDatabaseExplorer() }
+            autoConnectButton.addActionListener { service.integrateWithDatabaseExplorer(service.selectedProfileId()) }
             copyUrlButton.addActionListener {
-                val url = service.getJdbcUrl()
+                val profileId = service.selectedProfileId()
+                val url = service.getJdbcUrl(profileId)
                 val selection = StringSelection(url)
                 Toolkit.getDefaultToolkit().systemClipboard.setContents(selection, selection)
-                service.appendLog("JDBC URL copied: $url")
+                service.appendLog(profileId, "JDBC URL copied: $url")
             }
-            openBackupsButton.addActionListener { service.openFolder(service.getBackupDir()) }
-            openDataDirButton.addActionListener { service.openFolder(service.getDataDir()) }
-
-            for (line in service.getLogSnapshot()) {
-                logArea.append(line + "\n")
+            openBackupsButton.addActionListener {
+                val profileId = service.selectedProfileId()
+                service.openFolder(service.getBackupDir(profileId), profileId)
             }
-            logArea.caretPosition = logArea.document.length
+            openDataDirButton.addActionListener {
+                val profileId = service.selectedProfileId()
+                service.openFolder(service.getDataDir(profileId), profileId)
+            }
 
             service.addStateListener(stateListener)
             service.addLogListener(logListener)
+            service.addProfilesListener(profilesListener)
+            refreshProfileCombo()
+            reloadSelectedInstanceViews()
             uptimeTimer.start()
             refresh()
+        }
+
+        private fun refreshProfileCombo() {
+            updatingProfileCombo = true
+            try {
+                profileModel.removeAllElements()
+                for (profile in service.profiles()) {
+                    profileModel.addElement(profile)
+                }
+                val selected = service.selectedProfile()
+                profileCombo.selectedItem = service.profiles().firstOrNull { it.id == selected.id }
+            } finally {
+                updatingProfileCombo = false
+            }
+            profileCombo.repaint()
+            refreshInstanceButtons()
+        }
+
+        private fun refreshInstanceButtons() {
+            removeProfileButton.isEnabled = service.profiles().size > 1
+            val anyActive = service.profiles().any {
+                val s = service.stateOf(it.id)
+                s == DbState.DOWNLOADING || s == DbState.STARTING ||
+                    s == DbState.RUNNING || s == DbState.STOPPING
+            }
+            val anyInactive = service.profiles().any {
+                val s = service.stateOf(it.id)
+                s == DbState.STOPPED || s == DbState.ERROR
+            }
+            startAllButton.isEnabled = anyInactive
+            stopAllButton.isEnabled = anyActive
+        }
+
+        /** Log/history/tables/verify views all follow the selected instance. */
+        private fun reloadSelectedInstanceViews() {
+            logArea.text = service.getLogSnapshot().joinToString("") { it + "\n" }
+            logArea.caretPosition = logArea.document.length
+            refreshHistory()
+            tablesModel.rowCount = 0
+            verifyArea.text = "Press Verify while the instance is running to inspect its tables."
+        }
+
+        private fun editProfile(profile: InstanceProfile) {
+            val dialog = InstanceProfileDialog(project, service, profile.copyProfile())
+            if (dialog.showAndGet()) {
+                val error = service.updateProfile(dialog.editedProfile())
+                if (error != null) {
+                    Messages.showErrorDialog(project, error, "Instance Profile")
+                }
+            }
+        }
+
+        private fun confirmRemoveProfile() {
+            val profile = service.selectedProfile()
+            if (service.profiles().size <= 1) {
+                Messages.showInfoMessage(project, "Cannot remove the last instance profile.", "Remove Instance")
+                return
+            }
+            val running = service.stateOf(profile.id) != DbState.STOPPED &&
+                service.stateOf(profile.id) != DbState.ERROR
+            val choice = Messages.showYesNoDialog(
+                project,
+                "確定要移除實例 '${profile.name}' 嗎？\n" +
+                    (if (running) "它目前正在運行，會先停止再移除。\n" else "") +
+                    "資料目錄不會被刪除，保留在：\n${service.getDataDir(profile).absolutePath}",
+                "Remove Instance",
+                Messages.getWarningIcon()
+            )
+            if (choice == Messages.YES) {
+                service.removeProfile(profile.id)
+            } else {
+                service.appendLog(profile.id, "Remove instance cancelled.")
+            }
         }
 
         private fun buildQueryPanel(): JComponent {
             val toolbar = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(2)))
             toolbar.add(executeButton)
+            toolbar.add(crossInstanceButton)
             toolbar.add(JBLabel("History:"))
             historyCombo.prototypeDisplayValue = "SELECT * FROM accounts LIMIT 20; -- history"
             toolbar.add(historyCombo)
 
             executeButton.addActionListener { executeQuery() }
+            crossInstanceButton.addActionListener { generateCrossInstanceSql() }
             historyCombo.addActionListener {
                 if (!updatingHistory) {
                     (historyCombo.selectedItem as? String)?.let { queryInput.text = it }
@@ -239,6 +404,53 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
             panel.add(toolbar, BorderLayout.NORTH)
             panel.add(split, BorderLayout.CENTER)
             return panel
+        }
+
+        /**
+         * Picks a source instance + table and fills the Query Console with
+         * a FEDERATED template to review/edit before executing. Nothing is
+         * executed automatically.
+         */
+        private fun generateCrossInstanceSql() {
+            val selected = service.selectedProfile()
+            val others = service.profiles().filter { it.id != selected.id }
+            if (others.isEmpty()) {
+                Messages.showInfoMessage(
+                    project,
+                    "目前只有一個實例。先用 Add 新增第二個實例（例如 Company B），" +
+                        "再產生跨實例 FEDERATED 範本。\n\n" +
+                        "提醒：同一實例內的多個 schema 可以直接 JOIN" +
+                        "（SELECT ... FROM company_a.t JOIN company_b.t ...），不需要 FEDERATED。",
+                    "Cross-Instance SQL"
+                )
+                return
+            }
+            val labels = others.map { "${it.name}  :${it.port}/${it.databaseName}" }.toTypedArray()
+            val picked = Messages.showChooseDialog(
+                project,
+                "選擇來源實例（要把它的表映射進 '${selected.name}'）：",
+                "Cross-Instance SQL",
+                Messages.getQuestionIcon(),
+                labels,
+                labels[0]
+            )
+            if (picked < 0) return
+            val source = others[picked]
+            val tableName = Messages.showInputDialog(
+                project,
+                "來源表名（${source.name} / ${source.databaseName}）：",
+                "Cross-Instance SQL",
+                Messages.getQuestionIcon(),
+                "accounts",
+                null
+            )?.trim().orEmpty()
+            if (tableName.isEmpty()) return
+            queryInput.text = service.federatedTemplate(source.id, tableName)
+            tabs.selectedIndex = TAB_QUERY
+            service.appendLog(
+                selected.id,
+                "Generated FEDERATED template for ${source.name}.${source.databaseName}.$tableName; review the TODO column definitions before executing."
+            )
         }
 
         private fun buildTablesPanel(): JComponent {
@@ -273,28 +485,31 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
         }
 
         private fun executeQuery() {
+            val profileId = service.selectedProfileId()
             val sql = queryInput.text.trim()
             if (sql.isEmpty()) return
             if (isDangerous(sql)) {
                 val choice = Messages.showYesNoDialog(
                     project,
-                    "這段 SQL 含有危險語句（DROP / TRUNCATE / 無 WHERE 的 DELETE），確定要執行嗎？\n\n${sql.take(300)}",
+                    "這段 SQL 含有危險語句（DROP / TRUNCATE / 無 WHERE 的 DELETE），確定要在 '${service.selectedProfile().name}' 執行嗎？\n\n${sql.take(300)}",
                     "Dangerous SQL",
                     Messages.getWarningIcon()
                 )
                 if (choice != Messages.YES) {
-                    service.appendLog("Dangerous query cancelled by user.")
+                    service.appendLog(profileId, "Dangerous query cancelled by user.")
                     return
                 }
             }
             executeButton.isEnabled = false
             queryResult.text = "Executing..."
-            service.executeQuery(sql) { text ->
+            service.executeQuery(profileId, sql) { text ->
                 ApplicationManager.getApplication().invokeLater {
-                    queryResult.text = text
-                    queryResult.caretPosition = 0
+                    if (profileId == service.selectedProfileId()) {
+                        queryResult.text = text
+                        queryResult.caretPosition = 0
+                        refreshHistory()
+                    }
                     executeButton.isEnabled = service.state == DbState.RUNNING
-                    refreshHistory()
                 }
             }
         }
@@ -326,10 +541,12 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
         }
 
         private fun refreshTables() {
+            val profileId = service.selectedProfileId()
             refreshTablesButton.isEnabled = false
-            service.listTables { tables, error ->
+            service.listTables(profileId) { tables, error ->
                 ApplicationManager.getApplication().invokeLater {
                     refreshTablesButton.isEnabled = service.state == DbState.RUNNING
+                    if (profileId != service.selectedProfileId()) return@invokeLater
                     tablesModel.rowCount = 0
                     if (error != null) {
                         tablesModel.addRow(arrayOf<Any>(error, "", ""))
@@ -394,28 +611,30 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
         }
 
         private fun confirmReset() {
-            val info = service.getConnectionInfo()
+            val profile = service.selectedProfile()
+            val info = service.getConnectionInfo(profile.id)
             val choice = Messages.showDialog(
                 project,
-                "確定要重置資料庫 '${info.databaseName}' 嗎？\n所有資料表將被刪除並重建空資料庫。",
+                "確定要重置實例 '${profile.name}' 的資料庫 '${info.databaseName}' 嗎？\n所有資料表將被刪除並重建空資料庫。",
                 "Reset Database",
                 arrayOf("先備份再重置", "直接重置", "取消"),
                 0,
                 Messages.getWarningIcon()
             )
             when (choice) {
-                0 -> service.resetAndMock(backupFirst = true)
-                1 -> service.resetAndMock(backupFirst = false)
-                else -> service.appendLog("Reset cancelled.")
+                0 -> service.resetAndMock(backupFirst = true, profileId = profile.id)
+                1 -> service.resetAndMock(backupFirst = false, profileId = profile.id)
+                else -> service.appendLog(profile.id, "Reset cancelled.")
             }
         }
 
         private fun chooseRestore() {
-            val backups = service.listBackups()
+            val profile = service.selectedProfile()
+            val backups = service.listBackups(profile.id)
             if (backups.isEmpty()) {
                 Messages.showInfoMessage(
                     project,
-                    "備份目錄裡還沒有 .sql 備份檔。\n${service.getBackupDir().absolutePath}",
+                    "實例 '${profile.name}' 的備份目錄裡還沒有 .sql 備份檔。\n${service.getBackupDir(profile.id).absolutePath}",
                     "Restore Backup"
                 )
                 return
@@ -423,40 +642,46 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
             val labels = backups.map { "${it.name}  (${formatBytes(it.length())})" }.toTypedArray()
             val picked = Messages.showChooseDialog(
                 project,
-                "選擇要還原的備份檔（新到舊）：",
+                "選擇要還原到 '${profile.name}' 的備份檔（新到舊）：",
                 "Restore Backup",
                 Messages.getQuestionIcon(),
                 labels,
                 labels[0]
             )
             if (picked < 0) {
-                service.appendLog("Restore cancelled.")
+                service.appendLog(profile.id, "Restore cancelled.")
                 return
             }
             val backupFile = backups[picked]
-            val info = service.getConnectionInfo()
+            val info = service.getConnectionInfo(profile.id)
             val choice = Messages.showDialog(
                 project,
-                "確定要把 ${backupFile.name} 還原進資料庫 '${info.databaseName}' 嗎？\n同名資料表會被備份內容覆寫。",
+                "確定要把 ${backupFile.name} 還原進實例 '${profile.name}' 的資料庫 '${info.databaseName}' 嗎？\n同名資料表會被備份內容覆寫。",
                 "Restore Backup",
                 arrayOf("先備份目前資料再還原", "直接還原", "取消"),
                 0,
                 Messages.getWarningIcon()
             )
             when (choice) {
-                0 -> service.restoreBackup(backupFile, backupFirst = true)
-                1 -> service.restoreBackup(backupFile, backupFirst = false)
-                else -> service.appendLog("Restore cancelled.")
+                0 -> service.restoreBackup(backupFile, backupFirst = true, profileId = profile.id)
+                1 -> service.restoreBackup(backupFile, backupFirst = false, profileId = profile.id)
+                else -> service.appendLog(profile.id, "Restore cancelled.")
             }
         }
 
         private fun refreshHealth() {
-            val info = service.getConnectionInfo()
-            val version = service.serverVersion ?: info.version
+            val profile = service.selectedProfile()
+            val info = service.getConnectionInfo(profile.id)
+            val version = service.serverVersionOf(profile.id) ?: info.version
             val parts = mutableListOf("MariaDB $version", "port ${info.port}")
-            service.tableCount?.let { parts.add("$it tables") }
-            if (service.state == DbState.RUNNING) {
-                parts.add("up ${formatUptime(service.uptimeMillis())}")
+            service.tableCountOf(profile.id)?.let { parts.add("$it tables") }
+            parts.add("${profile.preset} ${profile.memoryLimitMb}MB/${profile.maxConnections} conn")
+            if (service.stateOf(profile.id) == DbState.RUNNING) {
+                parts.add("up ${formatUptime(service.uptimeMillis(profile.id))}")
+            }
+            val active = service.activeInstanceCount()
+            if (service.profiles().size > 1) {
+                parts.add("$active/${service.profiles().size} instances active")
             }
             healthLabel.text = parts.joinToString(" · ")
         }
@@ -472,8 +697,9 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
         }
 
         private fun refresh() {
-            val state = service.state
-            val info = service.getConnectionInfo()
+            val profile = service.selectedProfile()
+            val state = service.stateOf(profile.id)
+            val info = service.getConnectionInfo(profile.id)
 
             statusDot.foreground = when (state) {
                 DbState.RUNNING -> JBColor(Color(0x59, 0xA8, 0x69), Color(0x6A, 0xB8, 0x7A))
@@ -488,9 +714,10 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
                 DbState.STARTING -> "Starting..."
                 DbState.RUNNING -> "Running"
                 DbState.STOPPING -> "Stopping..."
-                DbState.ERROR -> "Error: ${service.lastError ?: "unknown"}"
+                DbState.ERROR -> "Error: ${service.lastErrorOf(profile.id) ?: "unknown"}"
             }
             refreshHealth()
+            refreshInstanceButtons()
 
             jdbcField.text = info.jdbcUrl
             userField.text = "${info.user} / (empty)"
@@ -508,6 +735,7 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
             verifyButton.isEnabled = running
             autoConnectButton.isEnabled = running
             executeButton.isEnabled = running
+            crossInstanceButton.isEnabled = true
             refreshTablesButton.isEnabled = running
             previewTableButton.isEnabled = running
             copyUrlButton.isEnabled = true
@@ -519,6 +747,7 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
             uptimeTimer.stop()
             service.removeStateListener(stateListener)
             service.removeLogListener(logListener)
+            service.removeProfilesListener(profilesListener)
         }
 
         companion object {
@@ -527,5 +756,109 @@ class MariaDB4jToolWindowFactory : ToolWindowFactory {
             private const val TAB_VERIFY = 2
             private const val TAB_LOG = 3
         }
+    }
+}
+
+/**
+ * Add/Edit form for one instance profile. Preset selection fills the
+ * resource fields (LIGHT 64MB/20, NORMAL 256MB/100); CUSTOM leaves them
+ * to manual input. Validation delegates to the service so dialog and
+ * settings page agree.
+ */
+private class InstanceProfileDialog(
+    project: Project,
+    private val service: MariaDB4jProjectService,
+    private val initial: InstanceProfile
+) : DialogWrapper(project) {
+
+    private val nameField = JBTextField(initial.name)
+    private val portField = JBTextField(initial.port.toString())
+    private val databaseField = JBTextField(initial.databaseName)
+    private val charsetCombo = JComboBox(MariaDB4jSettings.CHARACTER_SETS.toTypedArray()).apply {
+        selectedItem = initial.characterSet
+    }
+    private val presetCombo = JComboBox(InstanceProfile.PRESETS.toTypedArray()).apply {
+        selectedItem = initial.preset
+    }
+    private val memoryField = JBTextField(initial.memoryLimitMb.toString())
+    private val connectionsField = JBTextField(initial.maxConnections.toString())
+    private val idleField = JBTextField(initial.idleStopMinutes.toString())
+    private val customDataDirField = JBTextField(initial.customDataDir).apply {
+        emptyText.text = "Empty = default per-instance data dir"
+    }
+    private val autoStartCheckBox = JBCheckBox("Auto Start with Project", initial.autoStart)
+
+    init {
+        title = "Instance Profile: ${initial.name}"
+        presetCombo.addActionListener {
+            val preset = presetCombo.selectedItem as? String
+            InstanceProfile.presetDefaults(preset ?: "")?.let { (memory, connections) ->
+                memoryField.text = memory.toString()
+                connectionsField.text = connections.toString()
+            }
+            updateResourceFieldsEnabled()
+        }
+        updateResourceFieldsEnabled()
+        init()
+    }
+
+    private fun updateResourceFieldsEnabled() {
+        val custom = presetCombo.selectedItem == InstanceProfile.PRESET_CUSTOM
+        memoryField.isEnabled = custom
+        connectionsField.isEnabled = custom
+    }
+
+    fun editedProfile(): InstanceProfile {
+        val edited = initial.copyProfile()
+        edited.name = nameField.text.trim()
+        edited.port = portField.text.trim().toIntOrNull() ?: -1
+        edited.databaseName = databaseField.text.trim()
+        edited.characterSet = charsetCombo.selectedItem as? String ?: edited.characterSet
+        edited.preset = presetCombo.selectedItem as? String ?: edited.preset
+        edited.memoryLimitMb = memoryField.text.trim().toIntOrNull() ?: -1
+        edited.maxConnections = connectionsField.text.trim().toIntOrNull() ?: -1
+        edited.idleStopMinutes = idleField.text.trim().toIntOrNull() ?: -1
+        edited.customDataDir = customDataDirField.text.trim()
+        edited.autoStart = autoStartCheckBox.isSelected
+        return edited
+    }
+
+    override fun doValidate(): ValidationInfo? {
+        val edited = editedProfile()
+        if (portField.text.trim().toIntOrNull() == null) {
+            return ValidationInfo("Port must be a number.", portField)
+        }
+        if (memoryField.text.trim().toIntOrNull() == null) {
+            return ValidationInfo("Memory limit must be a number (MB).", memoryField)
+        }
+        if (connectionsField.text.trim().toIntOrNull() == null) {
+            return ValidationInfo("Max connections must be a number.", connectionsField)
+        }
+        if (idleField.text.trim().toIntOrNull() == null) {
+            return ValidationInfo("Idle auto-stop must be a number (minutes, 0 = off).", idleField)
+        }
+        val error = service.validateProfile(edited, excludeId = edited.id)
+        return error?.let { ValidationInfo(it) }
+    }
+
+    override fun createCenterPanel(): JComponent {
+        return FormBuilder.createFormBuilder()
+            .addLabeledComponent(JBLabel("Name:"), nameField)
+            .addLabeledComponent(JBLabel("Port:"), portField)
+            .addLabeledComponent(JBLabel("Database Name:"), databaseField)
+            .addLabeledComponent(JBLabel("Character Set:"), charsetCombo)
+            .addLabeledComponent(JBLabel("Resource Preset:"), presetCombo)
+            .addLabeledComponent(JBLabel("Memory Limit MB (buffer pool):"), memoryField)
+            .addLabeledComponent(JBLabel("Max Connections:"), connectionsField)
+            .addLabeledComponent(JBLabel("Idle Auto-Stop Minutes (0=off):"), idleField)
+            .addLabeledComponent(JBLabel("Custom Data Dir:"), customDataDirField)
+            .addComponent(autoStartCheckBox)
+            .addComponent(
+                JBLabel(
+                    "Port / data dir / charset / resource changes apply on next start. " +
+                        "Renaming changes the default data dir (instances/<slug>) unless a custom data dir is set."
+                )
+            )
+            .panel
     }
 }

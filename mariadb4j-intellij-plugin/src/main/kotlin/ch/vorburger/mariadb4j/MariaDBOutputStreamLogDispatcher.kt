@@ -4,20 +4,25 @@ import ch.vorburger.exec.OutputStreamLogDispatcher
 import ch.vorburger.exec.OutputStreamType
 import org.slf4j.event.Level
 
-class MariaDBOutputStreamLogDispatcher : OutputStreamLogDispatcher() {
+/**
+ * Routes managed-process output lines to an optional sink.
+ *
+ * Multi-instance note: each [DB] carries its own [DB.outputLineListener]
+ * and passes it here per process, so concurrent instances never mix their
+ * log streams. The companion [lineListener] remains only as a fallback for
+ * core users that do not set a per-DB listener; when a per-instance
+ * listener is present it wins and the global one is not called.
+ */
+class MariaDBOutputStreamLogDispatcher(
+    private val instanceListener: ((String) -> Unit)? = null
+) : OutputStreamLogDispatcher() {
 
     companion object {
         /**
-         * Optional sink for every line the managed processes (mariadbd,
-         * mariadb-dump, ...) print, used by the IntelliJ plugin to feed its
-         * log console.
-         *
-         * Limitation: this is a single process-wide listener, because core
-         * creates a fresh dispatcher per process and has no notion of which
-         * project a process belongs to. If several projects run embedded
-         * databases at the same time, the most recently started one wins and
-         * receives all lines. Acceptable for a dev tool; revisit if core ever
-         * grows per-instance dispatchers.
+         * Fallback sink for every line the managed processes print, used
+         * only when the owning [DB] has no per-instance listener. Prefer
+         * [DB.outputLineListener]: this global is last-writer-wins across
+         * projects/instances.
          */
         @Volatile
         var lineListener: ((String) -> Unit)? = null
@@ -25,7 +30,8 @@ class MariaDBOutputStreamLogDispatcher : OutputStreamLogDispatcher() {
 
     override fun dispatch(type: OutputStreamType, line: String): Level {
         try {
-            lineListener?.invoke(line)
+            val listener = instanceListener ?: lineListener
+            listener?.invoke(line)
         } catch (ignored: Exception) {
             // A broken log sink must never break process output handling.
         }
