@@ -15,8 +15,14 @@ object BinaryDownloader {
     private val LOG = Logger.getInstance(BinaryDownloader::class.java)
     private const val VERSION = "11.4.5" // Stable version
 
+    /**
+     * Ensures the MariaDB binaries (and OS dependencies) are present.
+     * Exactly one of [onComplete] / [onError] is invoked; when a download is
+     * needed both run on the background task thread, otherwise [onComplete]
+     * runs synchronously on the caller's thread.
+     */
     @JvmStatic
-    fun checkAndDownload(project: Project, onComplete: Runnable) {
+    fun checkAndDownload(project: Project, onComplete: Runnable, onError: (Exception) -> Unit = {}) {
         val platformKey = PlatformDetector.getPlatformKey()
         val userHome = File(System.getProperty("user.home"))
         val binDir = File(userHome, ".mariadb4j/bin/$VERSION/$platformKey")
@@ -87,6 +93,7 @@ object BinaryDownloader {
                     onComplete.run()
                 } catch (e: Exception) {
                     LOG.error("Failed to download MariaDB binaries or dependencies", e)
+                    onError(e)
                 }
             }
         }.queue()
