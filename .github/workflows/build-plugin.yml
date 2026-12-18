@@ -41,7 +41,7 @@ jobs:
           set -o pipefail
           echo "Plugin zip lib contents:"
           unzip -l mariadb4j-intellij-plugin/build/distributions/*.zip | tee plugin-zip-contents.log
-          for jar in mariadb4j-core spring-core exec jakarta.annotation-api; do
+          for jar in mariadb4j-core spring-core exec javax.annotation-api; do
             if ! grep -q "$jar" plugin-zip-contents.log; then
               echo "::error::Plugin zip is missing $jar jar (core dependency not packaged)"
               exit 1
@@ -76,7 +76,7 @@ jobs:
             sed -n '/What went wrong/,/BUILD FAILED/p' build.log | grep -v $'^\tat ' | head -50 | while IFS= read -r line; do
               echo "::error::${line//%/%25}"
             done
-            grep -E 'error:|FAILED|Could not|Unresolved reference|No matching variant' build.log | head -20 | while IFS= read -r line; do
+            grep -E '^e: |error:|FAILED|Could not|Unresolved reference|No matching variant' build.log | head -20 | while IFS= read -r line; do
               echo "::error::${line//%/%25}"
             done
           fi
@@ -183,7 +183,7 @@ jobs:
               sed -n '/What went wrong/,/BUILD FAILED/p' "$log" | grep -v $'^\tat ' | head -50 | while IFS= read -r line; do
                 echo "::error::${line//%/%25}"
               done
-              grep -E 'error:|FAILED|Could not|Unresolved reference|No matching variant|ERROR:' "$log" | head -20 | while IFS= read -r line; do
+              grep -E '^e: |error:|FAILED|Could not|Unresolved reference|No matching variant|ERROR:' "$log" | head -20 | while IFS= read -r line; do
                 echo "::error::${line//%/%25}"
               done
               tail -15 "$log" | grep -v $'^\tat ' | while IFS= read -r line; do

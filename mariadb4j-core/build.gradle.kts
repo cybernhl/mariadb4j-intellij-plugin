@@ -25,7 +25,9 @@ dependencies {
     api("ch.vorburger.exec:exec:3.3.2")
     // javax.annotation.PostConstruct/PreDestroy used by MariaDB4jService;
     // previously supplied implicitly by the IntelliJ platform classpath.
-    implementation("jakarta.annotation:jakarta.annotation-api:2.1.1")
+    implementation("javax.annotation:javax.annotation-api:1.3.2")
+    // org.slf4j used by DB/dispatcher; previously supplied by the IDE platform.
+    implementation("org.slf4j:slf4j-api:2.0.16")
 }
 
 tasks {
