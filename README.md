@@ -5,6 +5,10 @@
 
 **MariaDB4j Manager** 是一個專為 IntelliJ IDEA 開發者設計的插件，旨在提供「零安裝、零配置」的 MariaDB 資料庫開發體驗。透過整合 [MariaDB4j](https://github.com/vorburger/MariaDB4j) 核心，開發者可以直接在 IDE 中管理嵌入式 MariaDB 實例，解決傳統開發環境中 MySQL 安裝繁瑣及 SQLite 語法不相容的痛點。
 
+![MariaDB4j Tool Window — Default 實例運行中](docs/images/tool-window-running.jpg)
+
+*Tool Window 實機畫面（macOS Apple Silicon）：Default 實例 RUNNING、MariaDB 11.4.5、NORMAL preset 256MB/100 conn、Log 分頁即時顯示 mariadbd 輸出。Data Dir 路徑已遮蔽。*
+
 ---
 
 ## 🌟 核心特色
