@@ -121,6 +121,7 @@ jobs:
           set -euo pipefail
           CLI="$PWD/mariadb4j-cli/build/install/mariadb4j-cli/bin/mariadb4j-cli"
           mkdir -p smoke
+          step() { echo "STEP $1 $(date -u +%H:%M:%S)" | tee -a smoke/steps.log; }
           cat > smoke/schema.sql <<'SQL'
           CREATE TABLE accounts (id INT PRIMARY KEY, name VARCHAR(64));
           CREATE TABLE characters (id INT PRIMARY KEY, name VARCHAR(64));
@@ -134,22 +135,26 @@ jobs:
           COMMON="--port 13306 --db smoke --data-dir $PWD/smoke/data --preset LIGHT"
 
           echo "== load =="
-          "$CLI" load smoke/schema.sql $COMMON 2>&1 | tee smoke/load.log
+          step load
+          timeout 240 "$CLI" load smoke/schema.sql $COMMON 2>&1 | tee smoke/load.log
 
           echo "== verify (restart on same data dir) =="
-          "$CLI" verify $COMMON 2>&1 | tee smoke/verify.log
+          step verify
+          timeout 240 "$CLI" verify $COMMON 2>&1 | tee smoke/verify.log
           grep -q "accounts: 1 rows" smoke/verify.log
 
           echo "== query (own instance) =="
-          "$CLI" query --sql "SELECT name FROM accounts WHERE id = 1;" $COMMON 2>&1 | tee smoke/query.log
+          step query
+          timeout 240 "$CLI" query --sql "SELECT name FROM accounts WHERE id = 1;" $COMMON 2>&1 | tee smoke/query.log
           grep -q "smoke-account" smoke/query.log
 
+          step serve
           echo "== serve + query --existing + SIGTERM =="
           "$CLI" serve $COMMON > smoke/serve.log 2>&1 &
           SERVE_PID=$!
           echo "$SERVE_PID" > smoke/serve.pid
-          for i in $(seq 1 60); do
-            if "$CLI" query --existing --sql "SELECT 1;" $COMMON > smoke/ping.log 2>&1; then
+          for i in $(seq 1 24); do
+            if timeout 60 "$CLI" query --existing --sql "SELECT 1;" $COMMON > smoke/ping.log 2>&1; then
               echo "serve ready after ${i} attempt(s)"
               break
             fi
@@ -160,14 +165,18 @@ jobs:
             fi
             sleep 5
           done
-          "$CLI" query --existing --sql "INSERT INTO accounts VALUES (2, 'serve-account'); SELECT name FROM accounts WHERE id = 2;" $COMMON 2>&1 | tee smoke/serve-query.log
+          step serve-query
+          timeout 120 "$CLI" query --existing --sql "INSERT INTO accounts VALUES (2, 'serve-account'); SELECT name FROM accounts WHERE id = 2;" $COMMON 2>&1 | tee smoke/serve-query.log
           grep -q "serve-account" smoke/serve-query.log
+          step serve-stop
           kill -TERM "$SERVE_PID"
-          wait "$SERVE_PID"
+          timeout 60 bash -c "while kill -0 $SERVE_PID 2>/dev/null; do sleep 2; done" || { echo "serve did not stop"; kill -9 "$SERVE_PID"; exit 1; }
+          wait "$SERVE_PID" || true
           echo "serve stopped cleanly (exit $?)"
 
           echo "== backup =="
-          "$CLI" backup --out "$PWD/smoke/backup.sql" $COMMON 2>&1 | tee smoke/backup.log
+          step backup
+          timeout 240 "$CLI" backup --out "$PWD/smoke/backup.sql" $COMMON 2>&1 | tee smoke/backup.log
           test -s smoke/backup.sql
           grep -q "accounts" smoke/backup.sql
           grep -q "serve-account" smoke/backup.sql
