@@ -9,7 +9,7 @@
 
 ## 🌟 核心特色
 
-- **零安裝 (Zero Install)**：插件會根據作業系統與架構（Windows, macOS Intel/M1/M2, Linux）自動下載對應的 MariaDB 二進制文件。
+- **零安裝 (Zero Install)**：插件會根據作業系統與架構（Windows x64, macOS Apple Silicon, Linux x64；MariaDB 11.4.5 未發布 macOS Intel 二進制，該平台會明確報錯）自動下載對應的 MariaDB 二進制文件。
 - **100% MySQL 相容**：原生支援 `NOW()`, `TINYINT`, `JSON` 等 MySQL 語法，與生產環境保持一致。
 - **項目級隔離**：預設將數據儲存在專案目錄內的 `.idea/mariadb4j/data`，實現不同專案間的資料隔離。
 - **多實例 (Multi-Instance)**：同一個專案可建立多個實例 profile（例如 Company A / Company B、產品 A / 產品 B），各自有 port、database、字元集與 data 目錄，可同時運行並在面板上方切換；下方所有操作（Query/Tables/Verify/Log/Backup）都作用於目前選取的實例。舊版單實例設定會自動遷移成名為 Default 的 profile，沿用原 `.idea/mariadb4j/data` 路徑，既有資料不消失；新實例預設資料放在 `.idea/mariadb4j/instances/<slug>/data`，備份同理分子目錄。
