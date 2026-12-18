@@ -15,13 +15,9 @@ repositories {
 }
 
 dependencies {
-//    implementation(project(":mariaDB4j-core"))
-//    implementation("ch.vorburger.mariaDB4j:mariaDB4j-core:3.3.1")
-    // MariaDB4j-core dependencies
-    implementation("org.springframework:spring-core:6.2.3")
-    
-    // External dependencies required by core
-    implementation("ch.vorburger.exec:exec:3.3.2")
+    // Shared headless core (batch 4): instance engine, binary download,
+    // MariaDB4j runtime. spring-core/exec come transitively via core's api.
+    implementation(project(":mariadb4j-core"))
 
     intellijPlatform {
         intellijIdeaCommunity("2024.1")

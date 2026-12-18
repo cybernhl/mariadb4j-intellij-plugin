@@ -81,7 +81,9 @@ dependencyResolutionManagement {
 
 rootProject.name = "MariaDB4j"
 
+include(":mariadb4j-core")
 include(":mariadb4j-intellij-plugin")
+include(":mariadb4j-cli")
 
 
  

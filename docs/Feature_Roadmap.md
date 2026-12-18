@@ -135,7 +135,16 @@ Databee、Lattice 與 JetBrains Database Tools 已覆蓋 schema 瀏覽、SQL 補
 - **跨實例串聯輔助**：Cross-Instance SQL 產生 FEDERATED 建表範本（欄位 TODO、INSTALL SONAME 說明）填入 Query Console，不自動執行。
 - **其他**：Settings 頁加 maxRunningInstances（profile 編輯以 Tool Window 為主）；StartupActivity 啟動所有 autoStart profiles（受上限約束、跳過時 log 明說）；dispose 依全域 autoStop 停所有實例；BinaryDownloader 多實例同時首次啟動只下載一次、callback 排隊。
 
-### 3.4 尚未實作（避免誤解）
+### 3.4 第四批（shared subproject 抽 core + headless CLI）
+
+- **三模組結構**：`:mariadb4j-core`（無 IntelliJ 依賴）+ `:mariadb4j-intellij-plugin`（UI/Settings/Actions 適配層）+ `:mariadb4j-cli`（headless）。不採 sourceSets 共用原始碼，編譯期保證 core 純淨。
+- **Core 內容**：MariaDB4j runtime 9 檔、BinaryUrlProvider/PlatformDetector/DependencyChecker、模型型別（InstanceProfile/DbState/ConnectionInfo/TableInfo，套件名保留舊 `...intellij` 使 FQCN 不變、既有 `.idea/mariadb4j.xml` 反序列化相容）、BinaryDownloaderCore（java.net 下載＋zip 解壓＋progress callback＋並發序列化只下載一次）、InstanceEngine（多實例狀態機、start/stop/restart、load/reset/verify/query/tables/backup/restore、port 換號、資源參數、同時啟動上限、idle auto-stop、per-instance log；通知/路徑以 listener 與 resolver 抽象）。
+- **插件適配層**：ProjectService 只剩 profile CRUD/持久化、legacy .idea 路徑、file chooser、Task 進度、通知；公開 API 不變，UI/Settings/Actions 未改。plugin id 不變；插件 zip 內含 core jar 與 spring/exec/jakarta.annotation 依賴（CI 檢查）。
+- **CLI**：`serve`（前景、Ctrl+C/SIGTERM 乾淨停）/`load`（多檔/資料夾、`--keep-running`）/`verify`（exit code 表現空 DB/關鍵表缺失）/`query`（自起實例或 `--existing` 連既有 port）/`backup`；參數 `--port/--db/--data-dir/--charset/--memory/--max-connections/--preset/--key-tables/--sql/--out/--config`（properties 或扁平 JSON）；手寫參數解析（指令面小，不引入 picocli 依賴）；application plugin 產 distZip，Actions 上傳 artifact。
+- **CI 功能實測**：`cli-smoke` job 真起 MariaDB 跑 load schema（四關鍵表）→ verify → query → serve＋query --existing＋SIGTERM → backup 內容檢查；失敗以 annotation 吐 log 尾段並上傳 log artifact，不吞失敗。
+- **剩餘限制**：插件 UI 行為不變需使用者真 IDEA 確認；CLI 僅 CI 驗證 Linux，Windows/macOS 未驗；設定 XML 往返靠 FQCN 不變保證、未實測舊 XML 載入；CLI 單實例（多實例仍為插件功能）。
+
+### 3.5 尚未實作（避免誤解）
 
 - **Auto Connect 仍是 stub**：目前僅偵測 Database Tools 相關狀態，尚未真正寫入 `.idea/dataSources.xml`，也不會自動建立 data source。是否實作與如何實作，見第 4.1 節的風險評估。
 

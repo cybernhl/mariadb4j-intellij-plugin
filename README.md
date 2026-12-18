@@ -59,12 +59,47 @@
 
 ---
 
-## 📁 專案結構
+## 📁 專案結構（第四批：shared subproject + headless CLI）
 
-- `mariaDB4j-core`: 核心 Java 庫，負責與 MariaDB 二進制交互。
-- `mariadb4j-intellij-plugin`: IntelliJ 插件實作模組，包含 UI 與 IDE Service。
-- `docs/`: 包含詳細的技術調查報告、實作計畫與開發日誌。
+```
+:mariadb4j-core              無 IDE 依賴的共用核心（嚴禁 com.intellij import）
+  ├─ ch.vorburger.mariadb4j          MariaDB4j runtime（DB/設定/程序管理）
+  ├─ ch.vorburger.mariadb4j.core     InstanceEngine（多實例狀態機/操作）、BinaryDownloaderCore
+  └─ ch.vorburger.mariadb4j.intellij 模型型別（InstanceProfile/DbState 等；套件名保留舊名，
+                                      FQCN 不變，既有 .idea/mariadb4j.xml 設定相容）
+:mariadb4j-intellij-plugin   IntelliJ 插件：UI/Settings/Actions，適配 core 引擎
+:mariadb4j-cli               Headless CLI：serve/load/verify/query/backup，不需 IDE
+docs/                        技術調查、實作計畫與開發日誌
+```
+
 - 功能研究、定位判斷、已實作清單與下一批候選功能見 [docs/Feature_Roadmap.md](docs/Feature_Roadmap.md)。
+
+## 💻 Headless CLI（不開 IDE 也能起 DB）
+
+下載：GitHub Actions run 的 Artifacts 區有 `mariadb4j-cli-<commit sha>`，解開後
+`bin/mariadb4j-cli`（Windows 用 `bin/mariadb4j-cli.bat`）即可執行，需 JDK 17+。
+本機建置：`./gradlew :mariadb4j-cli:installDist`。
+
+```bash
+# 前景啟動（Ctrl+C 乾淨停止），印出 JDBC URL
+mariadb4j-cli serve --port 3306 --db lineage --data-dir ./.mariadb4j/data
+
+# 私服 smoke 情境：匯入 schema → 驗證關鍵表 → 查詢 → 備份
+mariadb4j-cli load schema.sql seed/ --db lineage --data-dir ./.mariadb4j/data
+mariadb4j-cli verify --db lineage --key-tables accounts,characters,etcitem,droplist
+mariadb4j-cli query --sql "SELECT COUNT(*) FROM accounts;" --db lineage
+mariadb4j-cli backup --db lineage --out ./lineage-backup.sql
+
+# 對已在跑的實例（插件或 serve）直接查詢，不另外啟動
+mariadb4j-cli query --existing --port 3306 --db lineage --sql "SELECT 1;"
+```
+
+- 指令：`serve` / `load`（`--keep-running` 匯完轉 serve）/ `verify`（空 DB 或關鍵表缺失 exit 1）/
+  `query`（`--existing` 連既有 port）/ `backup`；`--help` 有完整說明。
+- 常用參數：`--port --db --data-dir --charset --memory --max-connections --preset
+  LIGHT|NORMAL|CUSTOM --key-tables --sql --out`，也可 `--config profile.properties`
+  （或扁平 JSON）提供預設值，命令列優先。首次執行會下載 MariaDB binary 到 `~/.mariadb4j/bin`。
+- CI 的 `cli-smoke` job 會真的起 MariaDB 跑 load/verify/query/serve/backup 全流程驗證。
 
 ---
 
@@ -74,7 +109,9 @@
 
 ### 編譯指令
 ```bash
-./gradlew :mariadb4j-intellij-plugin:buildPlugin
+./gradlew :mariadb4j-intellij-plugin:buildPlugin   # 插件 zip
+./gradlew :mariadb4j-cli:installDist              # CLI（build/install/mariadb4j-cli/bin/）
+./gradlew :mariadb4j-cli:distZip                  # CLI 發佈 zip
 ```
 
 ### 運行沙盒測試
@@ -86,7 +123,8 @@
 每次 push 到 `master`（或在 Actions 頁面手動觸發 **Build Plugin** workflow），GitHub Actions 會自動建置插件：
 
 1. 到 repo 的 **Actions** 頁面，點進最新一次 **Build Plugin** run。
-2. 在 run 頁面下方 **Artifacts** 區下載 `mariadb4j-intellij-plugin-<commit sha>`（保留 30 天）。
+2. 在 run 頁面下方 **Artifacts** 區下載 `mariadb4j-intellij-plugin-<commit sha>`（插件）或
+   `mariadb4j-cli-<commit sha>`（headless CLI），保留 30 天。
 3. 下載下來的是 artifact 壓縮包，**先解開一層**，裡面才是插件本體的 zip（例如 `mariadb4j-intellij-plugin-1.0-SNAPSHOT.zip`）。
 4. 在 IntelliJ IDEA 開 **Settings → Plugins → 齒輪圖示 → Install Plugin from Disk...**，選解開後的插件 zip，安裝後重啟 IDE。
 

@@ -29,8 +29,26 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build plugin
-        run: ./gradlew :mariadb4j-intellij-plugin:buildPlugin --stacktrace
+      - name: Build plugin and CLI
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew :mariadb4j-intellij-plugin:buildPlugin :mariadb4j-cli:distZip --stacktrace 2>&1 | tee build.log
+
+      - name: Check plugin zip contents
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "Plugin zip lib contents:"
+          unzip -l mariadb4j-intellij-plugin/build/distributions/*.zip | tee plugin-zip-contents.log
+          for jar in mariadb4j-core spring-core exec jakarta.annotation-api; do
+            if ! grep -q "$jar" plugin-zip-contents.log; then
+              echo "::error::Plugin zip is missing $jar jar (core dependency not packaged)"
+              exit 1
+            fi
+          done
+          echo "CLI distribution:"
+          ls -la mariadb4j-cli/build/distributions/
 
       - name: Upload plugin artifact
         uses: actions/upload-artifact@v4
@@ -38,4 +56,147 @@ jobs:
           name: mariadb4j-intellij-plugin-${{ github.sha }}
           path: mariadb4j-intellij-plugin/build/distributions/*.zip
           if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mariadb4j-cli-${{ github.sha }}
+          path: mariadb4j-cli/build/distributions/*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      # Failure observability without log access: surface key error lines
+      # as workflow annotations and keep the full log as an artifact.
+      - name: Annotate build failure
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f build.log ]; then
+            grep -E 'error:|FAILED|What went wrong|Could not|Unresolved reference|Execution failed' build.log | head -30 | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
+            echo "::error::--- build.log tail ---"
+            tail -40 build.log | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
+          fi
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.sha }}
+          path: |
+            build.log
+            plugin-zip-contents.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+  cli-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build CLI (installDist)
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew :mariadb4j-cli:installDist --stacktrace 2>&1 | tee cli-build.log
+          mariadb4j-cli/build/install/mariadb4j-cli/bin/mariadb4j-cli --help | head -5
+
+      - name: Smoke - load schema, verify, query, serve, backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          CLI="$PWD/mariadb4j-cli/build/install/mariadb4j-cli/bin/mariadb4j-cli"
+          mkdir -p smoke
+          cat > smoke/schema.sql <<'SQL'
+          CREATE TABLE accounts (id INT PRIMARY KEY, name VARCHAR(64));
+          CREATE TABLE characters (id INT PRIMARY KEY, name VARCHAR(64));
+          CREATE TABLE etcitem (id INT PRIMARY KEY, name VARCHAR(64));
+          CREATE TABLE droplist (id INT PRIMARY KEY, item_id INT);
+          INSERT INTO accounts VALUES (1, 'smoke-account');
+          INSERT INTO characters VALUES (1, 'smoke-char');
+          INSERT INTO etcitem VALUES (1, 'smoke-item');
+          INSERT INTO droplist VALUES (1, 1001);
+          SQL
+          COMMON="--port 13306 --db smoke --data-dir $PWD/smoke/data --preset LIGHT"
+
+          echo "== load =="
+          "$CLI" load smoke/schema.sql $COMMON 2>&1 | tee smoke/load.log
+
+          echo "== verify (restart on same data dir) =="
+          "$CLI" verify $COMMON 2>&1 | tee smoke/verify.log
+          grep -q "accounts: 1 rows" smoke/verify.log
+
+          echo "== query (own instance) =="
+          "$CLI" query --sql "SELECT name FROM accounts WHERE id = 1;" $COMMON 2>&1 | tee smoke/query.log
+          grep -q "smoke-account" smoke/query.log
+
+          echo "== serve + query --existing + SIGTERM =="
+          "$CLI" serve $COMMON > smoke/serve.log 2>&1 &
+          SERVE_PID=$!
+          echo "$SERVE_PID" > smoke/serve.pid
+          for i in $(seq 1 60); do
+            if "$CLI" query --existing --sql "SELECT 1;" $COMMON > smoke/ping.log 2>&1; then
+              echo "serve ready after ${i} attempt(s)"
+              break
+            fi
+            if ! kill -0 "$SERVE_PID" 2>/dev/null; then
+              echo "::error::serve process died during startup"
+              cat smoke/serve.log
+              exit 1
+            fi
+            sleep 5
+          done
+          "$CLI" query --existing --sql "INSERT INTO accounts VALUES (2, 'serve-account'); SELECT name FROM accounts WHERE id = 2;" $COMMON 2>&1 | tee smoke/serve-query.log
+          grep -q "serve-account" smoke/serve-query.log
+          kill -TERM "$SERVE_PID"
+          wait "$SERVE_PID"
+          echo "serve stopped cleanly (exit $?)"
+
+          echo "== backup =="
+          "$CLI" backup --out "$PWD/smoke/backup.sql" $COMMON 2>&1 | tee smoke/backup.log
+          test -s smoke/backup.sql
+          grep -q "accounts" smoke/backup.sql
+          grep -q "serve-account" smoke/backup.sql
+          echo "CLI smoke OK"
+
+      - name: Annotate smoke failure
+        if: failure()
+        shell: bash
+        run: |
+          for log in cli-build.log smoke/load.log smoke/verify.log smoke/query.log smoke/serve.log smoke/ping.log smoke/serve-query.log smoke/backup.log; do
+            if [ -f "$log" ]; then
+              echo "::error::--- $log tail ---"
+              tail -40 "$log" | while IFS= read -r line; do
+                echo "::error::${line//%/%25}"
+              done
+            fi
+          done
+          if [ -f smoke/serve.pid ]; then
+            kill "$(cat smoke/serve.pid)" 2>/dev/null || true
+          fi
+
+      - name: Upload smoke logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-smoke-logs-${{ github.sha }}
+          path: |
+            cli-build.log
+            smoke/*.log
+          if-no-files-found: ignore
           retention-days: 30
