@@ -177,7 +177,7 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          for log in cli-build.log smoke/load.log smoke/verify.log smoke/query.log smoke/serve.log smoke/ping.log smoke/serve-query.log smoke/backup.log; do
+          for log in smoke/load.log smoke/verify.log smoke/query.log smoke/serve.log smoke/serve-query.log smoke/backup.log cli-build.log; do
             if [ -f "$log" ]; then
               echo "::error::--- $log failure section ---"
               { { sed -n '/What went wrong/,/BUILD FAILED/p' "$log" | grep -v $'^\tat ' | head -50; } || true; } | while IFS= read -r line; do
@@ -186,7 +186,7 @@ jobs:
               { { grep -E '^e: |error:|FAILED|Could not|Unresolved reference|No matching variant|ERROR:' "$log" | head -20; } || true; } | while IFS= read -r line; do
                 echo "::error::${line//%/%25}"
               done
-              { { tail -15 "$log" | grep -v $'^\tat '; } || true; } | while IFS= read -r line; do
+              { { tail -25 "$log" | grep -v $'^\tat '; } || true; } | while IFS= read -r line; do
                 echo "::error::${line//%/%25}"
               done
             fi
