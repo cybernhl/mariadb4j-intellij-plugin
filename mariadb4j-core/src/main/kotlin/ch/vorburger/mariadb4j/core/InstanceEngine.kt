@@ -446,7 +446,7 @@ class InstanceEngine(
         setState(rt, DbState.STARTING)
         try {
             val actualBaseDir = BinaryDownloaderCore.findBaseDir() ?: BinaryDownloaderCore.binDir()
-            val libDir = File(actualBaseDir, "libs")
+            val libDir = BinaryDownloaderCore.libDir()
             if (!libDir.exists() && !libDir.mkdirs()) {
                 appendLog(profileId, "Warning: failed to create libs directory ${libDir.absolutePath}")
             }

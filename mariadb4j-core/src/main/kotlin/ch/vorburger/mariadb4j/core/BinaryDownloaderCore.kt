@@ -39,6 +39,9 @@ object BinaryDownloaderCore {
     fun binDir(): File =
         File(File(System.getProperty("user.home")), ".mariadb4j/bin/$VERSION/${platformKey()}")
 
+    /** Directory holding downloaded OS dependency libraries. */
+    fun libDir(): File = File(binDir(), "libs")
+
     fun binariesReady(): Boolean {
         val binDir = binDir()
         val binariesExist = binDir.exists() && binDir.list()?.isNotEmpty() == true
