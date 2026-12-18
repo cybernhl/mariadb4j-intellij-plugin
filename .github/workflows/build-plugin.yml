@@ -73,11 +73,10 @@ jobs:
         shell: bash
         run: |
           if [ -f build.log ]; then
-            grep -E 'error:|FAILED|What went wrong|Could not|Unresolved reference|Execution failed' build.log | head -30 | while IFS= read -r line; do
+            sed -n '/What went wrong/,/BUILD FAILED/p' build.log | grep -v $'^\tat ' | head -50 | while IFS= read -r line; do
               echo "::error::${line//%/%25}"
             done
-            echo "::error::--- build.log tail ---"
-            tail -40 build.log | while IFS= read -r line; do
+            grep -E 'error:|FAILED|Could not|Unresolved reference|No matching variant' build.log | head -20 | while IFS= read -r line; do
               echo "::error::${line//%/%25}"
             done
           fi
@@ -180,8 +179,14 @@ jobs:
         run: |
           for log in cli-build.log smoke/load.log smoke/verify.log smoke/query.log smoke/serve.log smoke/ping.log smoke/serve-query.log smoke/backup.log; do
             if [ -f "$log" ]; then
-              echo "::error::--- $log tail ---"
-              tail -40 "$log" | while IFS= read -r line; do
+              echo "::error::--- $log failure section ---"
+              sed -n '/What went wrong/,/BUILD FAILED/p' "$log" | grep -v $'^\tat ' | head -50 | while IFS= read -r line; do
+                echo "::error::${line//%/%25}"
+              done
+              grep -E 'error:|FAILED|Could not|Unresolved reference|No matching variant|ERROR:' "$log" | head -20 | while IFS= read -r line; do
+                echo "::error::${line//%/%25}"
+              done
+              tail -15 "$log" | grep -v $'^\tat ' | while IFS= read -r line; do
                 echo "::error::${line//%/%25}"
               done
             fi
