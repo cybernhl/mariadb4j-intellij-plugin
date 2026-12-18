@@ -288,7 +288,10 @@ class InstanceEngine(
 
     fun isPortFree(port: Int): Boolean = try {
         ServerSocket().use { socket ->
-            socket.reuseAddress = false
+            // SO_REUSEADDR: a just-stopped mariadbd leaves the port in
+            // TIME_WAIT; without this the probe false-positives as "in use"
+            // and every restart switches ports (caught by CI cli-smoke).
+            socket.reuseAddress = true
             socket.bind(InetSocketAddress(port))
             true
         }
