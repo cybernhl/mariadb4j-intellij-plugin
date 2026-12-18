@@ -183,10 +183,10 @@ jobs:
               { { sed -n '/What went wrong/,/BUILD FAILED/p' "$log" | grep -v $'^\tat ' | head -50; } || true; } | while IFS= read -r line; do
                 echo "::error::${line//%/%25}"
               done
-              { { grep -E '^e: |error:|FAILED|Could not|Unresolved reference|No matching variant|ERROR:' "$log" | head -20; } || true; } | while IFS= read -r line; do
+              { { grep -E '^e: |error:|FAILED|Could not|Unresolved reference|No matching variant|ERROR:|Exception|error while loading shared libraries' "$log" | head -10; } || true; } | while IFS= read -r line; do
                 echo "::error::${line//%/%25}"
               done
-              { { tail -25 "$log" | grep -v $'^\tat '; } || true; } | while IFS= read -r line; do
+              { { tail -8 "$log" | grep -v $'^\tat '; } || true; } | while IFS= read -r line; do
                 echo "::error::${line//%/%25}"
               done
             fi

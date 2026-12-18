@@ -18,12 +18,12 @@ object DependencyChecker {
 
         println("[DependencyChecker] " + ("Checking dependencies. Local lib dir: ${localLibDir?.absolutePath}"))
 
-        if (!isLibraryPresent("libncurses", localLibDir)) {
+        if (!isLibraryPresent("libncurses.so.5", localLibDir)) {
             println("[DependencyChecker] " + ("Dependency missing: libncurses"))
             missing.add("libncurses5")
         }
 
-        if (!isLibraryPresent("libssl", localLibDir)) {
+        if (!isLibraryPresent("libssl.so.1.1", localLibDir)) {
             println("[DependencyChecker] " + ("Dependency missing: libssl"))
             missing.add("openssl")
         }
@@ -40,7 +40,11 @@ object DependencyChecker {
             if (files != null) {
                 for (file in files) {
                     val name = file.name.lowercase()
-                    if (name.contains(libraryName.lowercase()) && (name.endsWith(".so") || name.contains(".so.") || name.endsWith(".dylib"))) {
+                    // Exact soname match: MariaDB 11.4 binaries link
+                    // libncurses.so.5/libssl.so.1.1; a system libncurses.so.6
+                    // or libssl.so.3 does NOT satisfy them (CI smoke caught
+                    // the old substring check passing on Ubuntu runners).
+                    if (name == libraryName.lowercase()) {
                         println("[DependencyChecker] " + ("Found library $libraryName in local lib dir: ${file.absolutePath}"))
                         return true
                     }
