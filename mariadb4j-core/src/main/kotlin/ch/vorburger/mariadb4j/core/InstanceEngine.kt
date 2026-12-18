@@ -828,7 +828,22 @@ class InstanceEngine(
             "-u", "root",
             "-D", databaseName,
             "--batch"
-        ).redirectErrorStream(true).start()
+        ).start()
+        // Drain stderr separately so client warnings (e.g. passwordless
+        // login ssl warning) do not pollute query output; keep real errors.
+        val stderr = StringBuilder()
+        val errReader = Thread {
+            try {
+                process.errorStream.bufferedReader(Charsets.UTF_8).forEachLine { line ->
+                    if (!line.startsWith("WARNING: option --ssl-verify-server-cert")) {
+                        synchronized(stderr) { stderr.appendLine(line) }
+                    }
+                }
+            } catch (ignored: Exception) {
+            }
+        }
+        errReader.isDaemon = true
+        errReader.start()
         val writer = Thread {
             try {
                 process.outputStream.use { out ->
@@ -843,7 +858,10 @@ class InstanceEngine(
         val output = process.inputStream.bufferedReader(Charsets.UTF_8).readText()
         val exit = process.waitFor()
         writer.join(2000)
-        return QueryResult(output.trimEnd(), exit, System.currentTimeMillis() - started)
+        errReader.join(2000)
+        val combined = listOf(output.trimEnd(), stderr.toString().trimEnd())
+            .filter { it.isNotEmpty() }.joinToString("\n")
+        return QueryResult(combined, exit, System.currentTimeMillis() - started)
     }
 
     fun executeQuery(profileId: String, sql: String, onResult: (String) -> Unit) {
@@ -983,7 +1001,15 @@ class InstanceEngine(
             "--batch",
             "--skip-column-names",
             "-e", sql
-        ).redirectErrorStream(true).start()
+        ).start()
+        // stderr drained and discarded: client warnings must not be parsed
+        // as result rows (verify/health queries).
+        Thread {
+            try {
+                process.errorStream.bufferedReader(Charsets.UTF_8).forEachLine { }
+            } catch (ignored: Exception) {
+            }
+        }.apply { isDaemon = true; start() }
         val rows = mutableListOf<List<String>>()
         BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8)).use { reader ->
             var line: String?
