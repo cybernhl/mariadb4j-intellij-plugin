@@ -517,9 +517,9 @@ class InstanceEngine(
             try {
                 val mariadbBin = BinaryDownloaderCore.findMariadbClient() ?: return@execute
                 val port = rt.activePort ?: profile.port
-                rt.serverVersion = queryColumn(mariadbBin, port, "SELECT VERSION();").firstOrNull()
+                rt.serverVersion = queryColumn(profileId, mariadbBin, port, "SELECT VERSION();").firstOrNull()
                 rt.tableCount = queryColumn(
-                    mariadbBin, port,
+                    profileId, mariadbBin, port,
                     "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '${profile.databaseName}';"
                 ).firstOrNull()?.toIntOrNull()
                 appendLog(profileId, "Server version: ${rt.serverVersion ?: "?"}, tables in '${profile.databaseName}': ${rt.tableCount ?: "?"}")
@@ -887,7 +887,7 @@ class InstanceEngine(
             ?: throw IllegalStateException("Could not find 'mariadb' client.")
         val port = rt.activePort ?: profile.port
         val rows = queryRows(
-            mariadbBin, port,
+            profileId, mariadbBin, port,
             "SELECT table_name, IFNULL(table_rows, -1), " +
                 "IFNULL(data_length, 0) + IFNULL(index_length, 0) " +
                 "FROM information_schema.tables " +
@@ -926,7 +926,7 @@ class InstanceEngine(
         val port = rt.activePort ?: profile.port
         val dbName = profile.databaseName
         val tables = queryColumn(
-            mariadbBin, port,
+            profileId, mariadbBin, port,
             "SELECT table_name FROM information_schema.tables WHERE table_schema = '$dbName' ORDER BY table_name;"
         )
         rt.tableCount = tables.size
@@ -943,7 +943,7 @@ class InstanceEngine(
                 result.append("\nKey Table Status:\n")
                 for (kt in present) {
                     val count = try {
-                        queryColumn(mariadbBin, port, "SELECT COUNT(*) FROM `$dbName`.`$kt`;")
+                        queryColumn(profileId, mariadbBin, port, "SELECT COUNT(*) FROM `$dbName`.`$kt`;")
                             .firstOrNull()?.toLongOrNull()
                     } catch (ignored: Exception) {
                         null
@@ -992,7 +992,7 @@ class InstanceEngine(
         }
     }
 
-    private fun queryRows(mariadbBin: File, port: Int, sql: String): List<List<String>> {
+    private fun queryRows(profileId: String, mariadbBin: File, port: Int, sql: String): List<List<String>> {
         val process = ProcessBuilder(
             mariadbBin.absolutePath,
             "-h", "127.0.0.1",
@@ -1002,11 +1002,15 @@ class InstanceEngine(
             "--skip-column-names",
             "-e", sql
         ).start()
-        // stderr drained and discarded: client warnings must not be parsed
-        // as result rows (verify/health queries).
+        // stderr drained separately: client warnings must not be parsed as
+        // result rows (verify/health queries), but real errors are logged.
         Thread {
             try {
-                process.errorStream.bufferedReader(Charsets.UTF_8).forEachLine { }
+                process.errorStream.bufferedReader(Charsets.UTF_8).forEachLine { line ->
+                    if (!line.startsWith("WARNING: option --ssl-verify-server-cert")) {
+                        appendLog(profileId, "[client] $line")
+                    }
+                }
             } catch (ignored: Exception) {
             }
         }.apply { isDaemon = true; start() }
@@ -1021,8 +1025,8 @@ class InstanceEngine(
         return rows
     }
 
-    private fun queryColumn(mariadbBin: File, port: Int, sql: String): List<String> =
-        queryRows(mariadbBin, port, sql).mapNotNull { it.firstOrNull()?.trim() }
+    private fun queryColumn(profileId: String, mariadbBin: File, port: Int, sql: String): List<String> =
+        queryRows(profileId, mariadbBin, port, sql).mapNotNull { it.firstOrNull()?.trim() }
 
     companion object {
         const val VERSION = BinaryDownloaderCore.VERSION

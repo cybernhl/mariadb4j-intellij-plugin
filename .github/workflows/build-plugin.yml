@@ -186,20 +186,22 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          for log in smoke/load.log smoke/verify.log smoke/query.log smoke/serve.log smoke/serve-query.log smoke/backup.log cli-build.log; do
-            if [ -f "$log" ]; then
-              echo "::error::--- $log failure section ---"
-              { { sed -n '/What went wrong/,/BUILD FAILED/p' "$log" | grep -v $'^\tat ' | head -50; } || true; } | while IFS= read -r line; do
-                echo "::error::${line//%/%25}"
-              done
-              { { grep -E '^e: |error:|FAILED|Could not|Unresolved reference|No matching variant|ERROR:|Exception|error while loading shared libraries' "$log" | head -10; } || true; } | while IFS= read -r line; do
-                echo "::error::${line//%/%25}"
-              done
-              { { tail -8 "$log" | grep -v $'^\tat '; } || true; } | while IFS= read -r line; do
-                echo "::error::${line//%/%25}"
-              done
-            fi
-          done
+          python3 - <<'PYEOF'
+          import pathlib
+          logs = ["smoke/steps.log","smoke/ping.log","smoke/serve-query.log","smoke/load.log",
+                  "smoke/verify.log","smoke/query.log","smoke/serve.log","smoke/backup.log","cli-build.log"]
+          out = []
+          for name in logs:
+              f = pathlib.Path(name)
+              if not f.exists():
+                  continue
+              lines = [l for l in f.read_text(errors="replace").splitlines() if not l.startswith("\tat ")]
+              out.append(f"--- {name} ---")
+              out += lines[-12:]
+          msg = "\n".join(out[-90:])
+          msg = msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print(f"::error::{msg}")
+          PYEOF
           if [ -f smoke/serve.pid ]; then
             kill "$(cat smoke/serve.pid)" 2>/dev/null || true
           fi
